@@ -73,6 +73,7 @@ export default function FirmCrud() {
                 await axios.post('/api/firms', formData);
             }
             fetchFirms();
+            window.dispatchEvent(new CustomEvent('firm-updated'));
             handleCloseModal();
         } catch (err) {
             alert('Error saving firm. Please check inputs.');
@@ -84,6 +85,7 @@ export default function FirmCrud() {
             try {
                 await axios.delete(`/api/firms/${id}`);
                 fetchFirms();
+                window.dispatchEvent(new CustomEvent('firm-updated'));
             } catch (err) {
                 alert('Error deleting firm. It might be linked to existing bookings.');
             }

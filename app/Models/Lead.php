@@ -12,12 +12,17 @@ class Lead extends Model
     protected $fillable = [
         'user_id',
         'branch_id',
+        'external_enquiry_id',
         'client_name',
         'phone',
         'email',
         'source',
         'requirements',
         'status',
+    ];
+
+    protected $casts = [
+        'external_enquiry_id' => 'integer',
     ];
 
     public function user()

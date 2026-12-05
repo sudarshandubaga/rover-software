@@ -57,9 +57,8 @@ export default function ProfileMenu({ user, onLogout, onUserChange }) {
         setModal('firm');
         setFirmMsg(null);
         try {
-            const res = await axios.get('/api/firms');
-            const primary = res.data[0] || {};
-            setFirmForm({ ...EMPTY_FIRM, ...primary });
+            const res = await axios.get('/api/settings/firm');
+            setFirmForm({ ...EMPTY_FIRM, ...(res.data || {}) });
         } catch (err) {
             console.error(err);
         }
@@ -70,14 +69,12 @@ export default function ProfileMenu({ user, onLogout, onUserChange }) {
         setSaving(true);
         setFirmMsg(null);
         try {
-            if (firmForm.id) {
-                await axios.put(`/api/firms/${firmForm.id}`, firmForm);
-            } else {
-                await axios.post('/api/firms', firmForm);
-            }
+            const res = await axios.put('/api/settings/firm', firmForm);
+            setFirmForm({ ...EMPTY_FIRM, ...(res.data || {}) });
+            window.dispatchEvent(new CustomEvent('firm-updated', { detail: res.data }));
             setFirmMsg({ type: 'success', text: 'Firm settings saved successfully.' });
         } catch (err) {
-            setFirmMsg({ type: 'error', text: 'Error saving firm settings.' });
+            setFirmMsg({ type: 'error', text: err.response?.data?.message || 'Error saving firm settings.' });
         }
         setSaving(false);
     };

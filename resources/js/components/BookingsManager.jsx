@@ -6,6 +6,26 @@ import {
     ChevronRight, ArrowRight, ShieldCheck, Map, UserCheck, PlusCircle,
     Link2, ExternalLink, MessageSquare, Check, Loader2
 } from 'lucide-react';
+import {
+    buildBookingPrefillFromQuotation,
+    calculateBookingBilling,
+    calculateTripNights,
+    computeQuoteItem,
+    createEmptyLineItem,
+    createVehicleRow,
+    formatCurrency,
+    formatRateLabel,
+    hydrateBookingDetails,
+    normalizeVehicleRowsForForm,
+    resolveBillFirm,
+    resolveVehicleRatesForBookingType,
+    round2,
+    summarizeQuotation,
+    syncBookingTypeQuoteItems,
+    toLocalDateTimeInputValue,
+} from '../utils/billing';
+import FleetVehiclesSelector from './FleetVehiclesSelector';
+import LineItemsEditor from './LineItemsEditor';
 
 export default function BookingsManager({ currentUser = null, prefillLead = null, prefillQuotation = null, onConsumePrefill = null }) {
     const [bookings, setBookings] = useState([]);
@@ -14,6 +34,7 @@ export default function BookingsManager({ currentUser = null, prefillLead = null
     const [vehicles, setVehicles] = useState([]);
     const [bookingTypes, setBookingTypes] = useState([]);
     const [firms, setFirms] = useState([]);
+    const [primaryFirm, setPrimaryFirm] = useState(null);
     const [branches, setBranches] = useState([]);
 
     const [search, setSearch] = useState('');
@@ -28,6 +49,9 @@ export default function BookingsManager({ currentUser = null, prefillLead = null
 
     // Active records & SMS state
     const [selectedBooking, setSelectedBooking] = useState(null);
+    const [billGstInput, setBillGstInput] = useState('5');
+    const [billDiscountInput, setBillDiscountInput] = useState('0');
+    const [savingGst, setSavingGst] = useState(false);
     const [copiedBookingId, setCopiedBookingId] = useState(null);
     const [smsSendingState, setSmsSendingState] = useState({ id: null, type: null });
     const [smsToast, setSmsToast] = useState(null);
@@ -37,6 +61,11 @@ export default function BookingsManager({ currentUser = null, prefillLead = null
         id: '',
         client_id: '',
         booking_type_id: '',
+        base_price: '',
+        min_km_per_day: '',
+        rate_per_km: '',
+        night_charge: '',
+        night_allowance_amount: null,
         firm_id: '',
         from_place: '',
         to_place: '',
@@ -48,6 +77,13 @@ export default function BookingsManager({ currentUser = null, prefillLead = null
         parking_charges: [], // array of {location, amount}
         border_taxes: [], // array of {state_name, amount}
         driver_allowance: false,
+        base_discount: 0,
+        extra_km_discount: 0,
+        discount_amount: 0,
+        gst_enabled: true,
+        gst_percent: 5,
+        vehicles: [],
+        details: [createEmptyLineItem()],
         remarks: '',
         department: '',
         status: 'Pending',
@@ -81,10 +117,6 @@ export default function BookingsManager({ currentUser = null, prefillLead = null
         remarks: ''
     });
 
-    // Input helpers for multiple items
-    const [tempParking, setTempParking] = useState({ location: '', amount: '' });
-    const [tempBorder, setTempBorder] = useState({ state_name: '', amount: '' });
-
     useEffect(() => {
         fetchBookings();
         fetchClients();
@@ -92,7 +124,19 @@ export default function BookingsManager({ currentUser = null, prefillLead = null
         fetchVehicles();
         fetchBookingTypes();
         fetchFirms();
+        fetchPrimaryFirm();
         axios.get('/api/branches').then(res => setBranches(res.data)).catch(() => {});
+
+        const handleFirmUpdated = (event) => {
+            if (event?.detail && event.detail.name) {
+                setPrimaryFirm(event.detail);
+            } else {
+                fetchPrimaryFirm();
+            }
+            fetchFirms();
+        };
+        window.addEventListener('firm-updated', handleFirmUpdated);
+        return () => window.removeEventListener('firm-updated', handleFirmUpdated);
     }, []);
 
     // Open the booking modal with a client pre-filled from the handed-off lead
@@ -105,18 +149,36 @@ export default function BookingsManager({ currentUser = null, prefillLead = null
                 (clientName && c.name && c.name.toLowerCase() === clientName.toLowerCase())
             );
 
-            setBookingForm(prev => ({
-                ...prev,
-                id: '',
-                client_id: matchedClient ? matchedClient.id : '',
-                create_new_client: !matchedClient,
-                new_client_name: matchedClient ? '' : (prefillLead.client_name || ''),
-                new_client_phone: matchedClient ? '' : (prefillLead.phone || ''),
-                new_client_email: matchedClient ? '' : (prefillLead.email || ''),
-                remarks: prefillLead.requirements
-                    ? `Lead requirements: ${prefillLead.requirements}`
-                    : prev.remarks,
-            }));
+            setBookingForm(prev => {
+                const defaultFrom = prev.from_date_time || toLocalDateTimeInputValue(new Date());
+                const defaultTo = prev.to_date_time || toLocalDateTimeInputValue(new Date(Date.now() + 24 * 3600 * 1000));
+                const nights = calculateTripNights(defaultFrom, defaultTo);
+                const next = {
+                    ...prev,
+                    id: '',
+                    client_id: matchedClient ? matchedClient.id : '',
+                    create_new_client: !matchedClient,
+                    new_client_name: matchedClient ? '' : (prefillLead.client_name || ''),
+                    new_client_phone: matchedClient ? '' : (prefillLead.phone || ''),
+                    new_client_email: matchedClient ? '' : (prefillLead.email || ''),
+                    from_date_time: defaultFrom,
+                    to_date_time: defaultTo,
+                    driver_allowance: nights > 0,
+                    night_allowance_amount: null,
+                    remarks: prefillLead.requirements
+                        ? `Lead requirements: ${prefillLead.requirements}`
+                        : prev.remarks,
+                };
+                return {
+                    ...next,
+                    details: syncBookingTypeQuoteItems(next, bookingTypes, {
+                        resetGstToForm: true,
+                        preserveNightQty: false,
+                        isBooking: true,
+                        forceDistanceSync: true,
+                    }),
+                };
+            });
             setBookingModalOpen(true);
             if (onConsumePrefill) onConsumePrefill();
         }
@@ -126,59 +188,90 @@ export default function BookingsManager({ currentUser = null, prefillLead = null
     // Open the booking modal with details pre-filled from the handed-off quotation
     useEffect(() => {
         if (prefillQuotation) {
-            const quote = prefillQuotation;
-            const lead = quote.lead || {};
-            const clientPhone = lead.phone ? String(lead.phone).trim() : '';
-            const clientName = lead.client_name ? String(lead.client_name).trim() : '';
-
-            const matchedClient = clients.find(c =>
-                (clientPhone && c.phone && String(c.phone).trim() === clientPhone) ||
-                (clientName && c.name && c.name.toLowerCase() === clientName.toLowerCase())
-            );
-
-            const detailsSummary = Array.isArray(quote.details) && quote.details.length > 0
-                ? quote.details
-                    .filter(d => d.description)
-                    .map(d => `${d.description}${d.qty > 1 ? ` (x${d.qty})` : ''}${d.amount ? ` @ ₹${d.amount}` : ''}`)
-                    .join(', ')
-                : '';
-
-            const remarksParts = [
-                `Quotation #${quote.quotation_number}`,
-                quote.total_amount ? `Total: ₹${Number(quote.total_amount).toLocaleString('en-IN')}` : null,
-                detailsSummary ? `Items: ${detailsSummary}` : null,
-                lead.requirements ? `Lead req: ${lead.requirements}` : null
-            ].filter(Boolean).join(' | ');
-
-            const quoteDateTime = quote.date
-                ? `${quote.date}T09:00`
-                : new Date().toISOString().slice(0, 16);
-
-            setBookingForm(prev => ({
-                ...prev,
-                id: '',
-                booking_type_id: prev.booking_type_id || bookingTypes[0]?.id || '',
-                firm_id: prev.firm_id || firms[0]?.id || '',
-                client_id: matchedClient ? matchedClient.id : '',
-                create_new_client: !matchedClient,
-                new_client_name: matchedClient ? '' : (lead.client_name || ''),
-                new_client_phone: matchedClient ? '' : (lead.phone || ''),
-                new_client_email: matchedClient ? '' : (lead.email || ''),
-                from_date_time: quoteDateTime,
-                remarks: remarksParts || prev.remarks,
-            }));
+            const prefilled = buildBookingPrefillFromQuotation(prefillQuotation, bookingTypes, clients);
+            setBookingForm(prev => {
+                const next = { ...prev, ...prefilled };
+                return {
+                    ...next,
+                    details:
+                        next.details && next.details.length > 0
+                            ? next.details
+                            : syncBookingTypeQuoteItems(next, bookingTypes, {
+                                  resetGstToForm: true,
+                                  isBooking: true,
+                              }),
+                };
+            });
             setBookingModalOpen(true);
             if (onConsumePrefill) onConsumePrefill();
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [prefillQuotation]);
 
+    // Backfill default rates/client if bookingTypes/clients load after modal opens from handoff
+    useEffect(() => {
+        if (!bookingModalOpen || bookingForm.id) return;
+        if (bookingTypes.length > 0 && !bookingForm.booking_type_id) {
+            const firstBt = bookingTypes[0];
+            const defaultVehicleType = firstBt.vehicle_type_rates?.[0]?.vehicle_type || 'SUV';
+            setBookingForm(prev => {
+                const defaultVehicles =
+                    prev.vehicles && prev.vehicles.length > 0
+                        ? prev.vehicles
+                        : [
+                              createVehicleRow({
+                                  vehicleType: defaultVehicleType,
+                                  bookingType: firstBt,
+                                  fromDateTime: prev.from_date_time,
+                                  toDateTime: prev.to_date_time,
+                                  quantity: 1,
+                                  useSameSchedule: true,
+                              }),
+                          ];
+                const next = {
+                    ...prev,
+                    booking_type_id: prev.booking_type_id || firstBt.id,
+                    base_price: prev.base_price !== '' ? prev.base_price : firstBt.base_price,
+                    min_km_per_day: prev.min_km_per_day !== '' ? prev.min_km_per_day : firstBt.min_km_per_day,
+                    rate_per_km: prev.rate_per_km !== '' ? prev.rate_per_km : firstBt.rate_per_km,
+                    night_charge: prev.night_charge !== '' ? prev.night_charge : firstBt.night_charge,
+                    driver_allowance: prev.driver_allowance || calculateTripNights(prev.from_date_time, prev.to_date_time) > 0,
+                    vehicles: defaultVehicles,
+                };
+                return {
+                    ...next,
+                    details: syncBookingTypeQuoteItems(next, bookingTypes, { resetGstToForm: true, isBooking: true }),
+                };
+            });
+        } else if (bookingTypes.length > 0 && bookingForm.booking_type_id && bookingForm.base_price === '') {
+            const bt = bookingTypes.find(t => String(t.id) === String(bookingForm.booking_type_id));
+            if (bt) {
+                setBookingForm(prev => {
+                    const next = {
+                        ...prev,
+                        base_price: prev.base_price !== '' ? prev.base_price : bt.base_price,
+                        min_km_per_day: prev.min_km_per_day !== '' ? prev.min_km_per_day : bt.min_km_per_day,
+                        rate_per_km: prev.rate_per_km !== '' ? prev.rate_per_km : bt.rate_per_km,
+                        night_charge: prev.night_charge !== '' ? prev.night_charge : bt.night_charge,
+                    };
+                    return {
+                        ...next,
+                        details: syncBookingTypeQuoteItems(next, bookingTypes, { isBooking: true }),
+                    };
+                });
+            }
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [bookingTypes, bookingModalOpen]);
+
     const fetchBookings = async () => {
         try {
             const res = await axios.get('/api/bookings');
             setBookings(res.data);
+            return res.data;
         } catch (err) {
             console.error(err);
+            return [];
         }
     };
 
@@ -207,6 +300,261 @@ export default function BookingsManager({ currentUser = null, prefillLead = null
         setFirms(res.data);
     };
 
+    const fetchPrimaryFirm = async () => {
+        try {
+            const res = await axios.get('/api/settings/firm');
+            setPrimaryFirm(res.data && res.data.name ? res.data : null);
+        } catch (err) {
+            console.error(err);
+        }
+    };
+
+    const handleOpenBillModal = (booking) => {
+        setSelectedBooking(booking);
+        setBillGstInput(String(booking.gst_percent ?? 5));
+        setBillDiscountInput(String(booking.discount_amount ?? 0));
+        setInvoiceViewOpen(true);
+        fetchPrimaryFirm();
+    };
+
+    const handleUpdateBillGst = async (gstEnabled, gstPercentOverride = null, discountOverride = null) => {
+        if (!selectedBooking) return;
+        const parsedRate =
+            gstPercentOverride !== null
+                ? Math.max(0, Math.min(100, Number(gstPercentOverride) || 0))
+                : Math.max(0, Math.min(100, Number(billGstInput) || 5));
+        const parsedDiscount =
+            discountOverride !== null
+                ? Math.max(0, Number(discountOverride) || 0)
+                : Math.max(0, Number(billDiscountInput) || 0);
+
+        setSavingGst(true);
+        try {
+            const res = await axios.patch(`/api/bookings/${selectedBooking.id}/gst`, {
+                gst_enabled: Boolean(gstEnabled),
+                gst_percent: parsedRate,
+                discount_amount: parsedDiscount,
+            });
+            const updated = res.data;
+            setSelectedBooking(updated);
+            setBillGstInput(String(updated.gst_percent ?? parsedRate));
+            setBillDiscountInput(String(updated.discount_amount ?? parsedDiscount));
+            setBookings((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+        } catch (err) {
+            alert('Error updating billing options.');
+        } finally {
+            setSavingGst(false);
+        }
+    };
+
+    const getBookingSummaryOptions = (source) => {
+        const matchedBt =
+            source.booking_type ||
+            bookingTypes.find((t) => String(t.id) === String(source.booking_type_id)) ||
+            null;
+        return {
+            bookingType: matchedBt,
+            bookingTypeId: source.booking_type_id || matchedBt?.id || null,
+            basePrice: source.base_price,
+            gstEnabled: source.gst_enabled !== undefined && source.gst_enabled !== null ? Boolean(source.gst_enabled) : true,
+            gstPercent: source.gst_percent ?? 5,
+        };
+    };
+
+    const updateBookingAndSync = (
+        updates,
+        { resetGstToForm = false, preserveNightQty = true, forceDistanceSync = false } = {}
+    ) => {
+        setBookingForm((prev) => {
+            const next = { ...prev, ...updates };
+            const datesChanged =
+                Object.prototype.hasOwnProperty.call(updates, 'from_date_time') ||
+                Object.prototype.hasOwnProperty.call(updates, 'to_date_time');
+
+            if (datesChanged && updates.driver_allowance === undefined) {
+                next.driver_allowance = calculateTripNights(next.from_date_time, next.to_date_time) > 0;
+                if (updates.night_allowance_amount === undefined) {
+                    next.night_allowance_amount = null;
+                }
+            }
+            if (datesChanged && Array.isArray(next.vehicles) && next.vehicles.length > 0 && updates.vehicles === undefined) {
+                next.vehicles = next.vehicles.map((v) => {
+                    if (v.use_same_schedule === false) return v;
+                    return {
+                        ...v,
+                        from_date_time: next.from_date_time,
+                        to_date_time: next.to_date_time,
+                        driver_allowance: calculateTripNights(next.from_date_time, next.to_date_time) > 0,
+                    };
+                });
+            }
+
+            const syncedDetails = syncBookingTypeQuoteItems(next, bookingTypes, {
+                resetGstToForm,
+                preserveNightQty: datesChanged ? false : preserveNightQty,
+                isBooking: true,
+                forceDistanceSync,
+            });
+            return { ...next, details: syncedDetails };
+        });
+    };
+
+    const handleBookingTypeSelect = (btId) => {
+        const bt = bookingTypes.find((t) => String(t.id) === String(btId));
+        const updatedVehicles = (bookingForm.vehicles || []).map((v) => {
+            const vr = resolveVehicleRatesForBookingType(bt, v.vehicle_type, v.vehicle_id);
+            return {
+                ...v,
+                base_price: vr.base_price,
+                min_km_per_day: vr.min_km_per_day,
+                rate_per_km: vr.rate_per_km,
+                night_charge: vr.night_charge,
+            };
+        });
+        updateBookingAndSync(
+            {
+                booking_type_id: btId,
+                base_price: bt ? bt.base_price : bookingForm.base_price,
+                min_km_per_day: bt ? bt.min_km_per_day : bookingForm.min_km_per_day,
+                rate_per_km: bt ? bt.rate_per_km : bookingForm.rate_per_km,
+                night_charge: bt ? bt.night_charge : bookingForm.night_charge,
+                night_allowance_amount: bookingForm.id ? bookingForm.night_allowance_amount : null,
+                driver_allowance: bookingForm.id
+                    ? bookingForm.driver_allowance
+                    : calculateTripNights(bookingForm.from_date_time, bookingForm.to_date_time) > 0,
+                vehicles: updatedVehicles,
+            },
+            { preserveNightQty: Boolean(bookingForm.id) }
+        );
+    };
+
+    const handleAddBookingVehicle = () => {
+        const bt = bookingTypes.find((t) => String(t.id) === String(bookingForm.booking_type_id)) || null;
+        const newRow = createVehicleRow({
+            vehicleType: 'SUV',
+            bookingType: bt,
+            fromDateTime: bookingForm.from_date_time,
+            toDateTime: bookingForm.to_date_time,
+            quantity: 1,
+            useSameSchedule: true,
+        });
+        updateBookingAndSync({ vehicles: [...(bookingForm.vehicles || []), newRow] });
+    };
+
+    const handleUpdateBookingVehicle = (idx, field, value) => {
+        const bt = bookingTypes.find((t) => String(t.id) === String(bookingForm.booking_type_id)) || null;
+        const nextVehicles = (bookingForm.vehicles || []).map((v, i) => {
+            if (i !== idx) return v;
+            const updated = { ...v, [field]: value };
+            if (field === 'vehicle_type') {
+                const vr = resolveVehicleRatesForBookingType(bt, value, updated.vehicle_id);
+                updated.base_price = vr.base_price;
+                updated.min_km_per_day = vr.min_km_per_day;
+                updated.rate_per_km = vr.rate_per_km;
+                updated.night_charge = vr.night_charge;
+            }
+            if (field === 'vehicle_id') {
+                const matchedVeh = vehicles.find((fv) => String(fv.id) === String(value)) || null;
+                if (matchedVeh && !updated.vehicle_type) {
+                    updated.vehicle_type = matchedVeh.type;
+                }
+                if (matchedVeh && !updated.vehicle_label) {
+                    updated.vehicle_label = `${matchedVeh.brand ? matchedVeh.brand + ' ' : ''}${matchedVeh.model}`;
+                }
+                const vr = resolveVehicleRatesForBookingType(bt, updated.vehicle_type, value);
+                updated.base_price = vr.base_price;
+                updated.min_km_per_day = vr.min_km_per_day;
+                updated.rate_per_km = vr.rate_per_km;
+                updated.night_charge = vr.night_charge;
+            }
+            if (field === 'use_same_schedule' && Boolean(value)) {
+                updated.from_date_time = bookingForm.from_date_time;
+                updated.to_date_time = bookingForm.to_date_time;
+                updated.driver_allowance = calculateTripNights(bookingForm.from_date_time, bookingForm.to_date_time) > 0;
+            }
+            if (field === 'from_date_time' || field === 'to_date_time') {
+                updated.driver_allowance = calculateTripNights(updated.from_date_time, updated.to_date_time) > 0;
+            }
+            return updated;
+        });
+        updateBookingAndSync(
+            { vehicles: nextVehicles },
+            {
+                preserveNightQty: false,
+                forceDistanceSync: field === 'start_km' || field === 'end_km',
+            }
+        );
+    };
+
+    const handleRemoveBookingVehicle = (idx) => {
+        const nextVehicles = (bookingForm.vehicles || []).filter((_, i) => i !== idx);
+        updateBookingAndSync({ vehicles: nextVehicles }, { preserveNightQty: false });
+    };
+
+    const handleBookingScheduleChange = (updates) => {
+        updateBookingAndSync(updates);
+    };
+
+    const handleAddBookingItem = (preset = null) => {
+        setBookingForm((prev) => {
+            const item = preset
+                ? createEmptyLineItem(Boolean(preset.has_gst), preset.gst_percent ?? 0, preset.description)
+                : createEmptyLineItem(Boolean(prev.gst_enabled), Number(prev.gst_percent ?? 5));
+            return { ...prev, details: [...(prev.details || []), item] };
+        });
+    };
+
+    const handleRemoveBookingItem = (index) => {
+        setBookingForm((prev) => {
+            const removed = prev.details[index];
+            const filtered = prev.details.filter((_, i) => i !== index);
+            const details = filtered.length > 0 ? filtered : [createEmptyLineItem()];
+            const next = { ...prev, details };
+            if (removed?.row_key === 'driver_allowance') {
+                next.driver_allowance = false;
+                next.night_allowance_amount = null;
+            }
+            return next;
+        });
+    };
+
+    const handleBookingItemChange = (index, field, value) => {
+        setBookingForm((prev) => {
+            let overrides = {};
+            const details = (prev.details || []).map((item, i) => {
+                if (i !== index) return item;
+                if (field === 'has_gst') {
+                    const checked = Boolean(value);
+                    const restoredRate = Number(item.last_gst_percent) > 0 ? Number(item.last_gst_percent) : 5;
+                    return computeQuoteItem(
+                        {
+                            ...item,
+                            has_gst: checked,
+                            gst_percent: checked ? restoredRate : 0,
+                        },
+                        { preserveRaw: true }
+                    );
+                }
+                if (field === 'rate') {
+                    if (item.row_key === 'base_package') overrides = { ...overrides, base_price: value };
+                    if (item.row_key === 'extra_km') overrides = { ...overrides, rate_per_km: value };
+                    if (item.row_key === 'driver_allowance') {
+                        overrides = { ...overrides, night_charge: value, night_allowance_amount: null };
+                    }
+                }
+                if (field === 'discount') {
+                    if (item.row_key === 'base_package') overrides = { ...overrides, base_discount: value };
+                    if (item.row_key === 'extra_km') overrides = { ...overrides, extra_km_discount: value };
+                }
+                if (field === 'qty' && item.row_key === 'driver_allowance') {
+                    overrides = { ...overrides, night_allowance_amount: null };
+                }
+                return computeQuoteItem({ ...item, [field]: value }, { preserveRaw: true });
+            });
+            return { ...prev, ...overrides, details };
+        });
+    };
+
     // ==========================================
     // BOOKING FORM MANAGEMENT
     // ==========================================
@@ -216,38 +564,82 @@ export default function BookingsManager({ currentUser = null, prefillLead = null
                 id: booking.id,
                 client_id: booking.client_id,
                 booking_type_id: booking.booking_type_id || '',
+                base_price: booking.base_price ?? booking.booking_type?.base_price ?? '',
+                min_km_per_day: booking.min_km_per_day ?? booking.booking_type?.min_km_per_day ?? '',
+                rate_per_km: booking.rate_per_km ?? booking.booking_type?.rate_per_km ?? '',
+                night_charge: booking.night_charge ?? booking.booking_type?.night_charge ?? '',
+                night_allowance_amount: booking.night_allowance_amount ?? null,
                 firm_id: booking.firm_id || '',
                 from_place: booking.from_place,
                 to_place: booking.to_place,
-                from_date_time: booking.from_date_time ? booking.from_date_time.slice(0, 16) : '',
-                to_date_time: booking.to_date_time ? booking.to_date_time.slice(0, 16) : '',
+                from_date_time: booking.from_date_time ? String(booking.from_date_time).replace(' ', 'T').slice(0, 16) : '',
+                to_date_time: booking.to_date_time ? String(booking.to_date_time).replace(' ', 'T').slice(0, 16) : '',
                 start_km: booking.start_km || '',
                 end_km: booking.end_km || '',
                 toll_charge: booking.toll_charge || 0,
                 parking_charges: booking.parking_charges || [],
                 border_taxes: booking.border_taxes || [],
                 driver_allowance: booking.driver_allowance || false,
+                base_discount: booking.base_discount ?? 0,
+                extra_km_discount: booking.extra_km_discount ?? 0,
+                discount_amount: booking.discount_amount ?? 0,
+                gst_enabled: booking.gst_enabled !== undefined && booking.gst_enabled !== null ? Boolean(booking.gst_enabled) : true,
+                gst_percent: booking.gst_percent ?? 5,
+                vehicles: normalizeVehicleRowsForForm(
+                    booking.vehicles,
+                    booking.from_date_time ? String(booking.from_date_time).replace(' ', 'T').slice(0, 16) : '',
+                    booking.to_date_time ? String(booking.to_date_time).replace(' ', 'T').slice(0, 16) : ''
+                ),
+                details: hydrateBookingDetails(booking, bookingTypes),
                 remarks: booking.remarks || '',
                 department: booking.department || '',
                 status: booking.status,
                 create_new_client: false
             });
         } else {
-            setBookingForm({
+            const defaultBt = bookingTypes[0];
+            const defaultVehicleType = defaultBt?.vehicle_type_rates?.[0]?.vehicle_type || 'SUV';
+            const defaultFrom = toLocalDateTimeInputValue(new Date());
+            const defaultTo = toLocalDateTimeInputValue(new Date(Date.now() + 24 * 3600 * 1000));
+            const defaultNights = calculateTripNights(defaultFrom, defaultTo);
+            const newForm = {
                 id: '',
                 client_id: '',
-                booking_type_id: bookingTypes[0]?.id || '',
-                firm_id: firms[0]?.id || '',
+                booking_type_id: defaultBt?.id || '',
+                base_price: defaultBt ? defaultBt.base_price : '',
+                min_km_per_day: defaultBt ? defaultBt.min_km_per_day : '',
+                rate_per_km: defaultBt ? defaultBt.rate_per_km : '',
+                night_charge: defaultBt ? defaultBt.night_charge : '',
+                night_allowance_amount: null,
+                firm_id: '',
                 from_place: '',
                 to_place: '',
-                from_date_time: new Date().toISOString().slice(0, 16),
-                to_date_time: new Date(Date.now() + 24*3600*1000).toISOString().slice(0, 16),
+                from_date_time: defaultFrom,
+                to_date_time: defaultTo,
                 start_km: '',
                 end_km: '',
                 toll_charge: 0,
                 parking_charges: [],
                 border_taxes: [],
-                driver_allowance: false,
+                driver_allowance: defaultNights > 0,
+                base_discount: 0,
+                extra_km_discount: 0,
+                discount_amount: 0,
+                gst_enabled: true,
+                gst_percent: 5,
+                vehicles: defaultBt
+                    ? [
+                          createVehicleRow({
+                              vehicleType: defaultVehicleType,
+                              bookingType: defaultBt,
+                              fromDateTime: defaultFrom,
+                              toDateTime: defaultTo,
+                              quantity: 1,
+                              useSameSchedule: true,
+                          }),
+                      ]
+                    : [],
+                details: [createEmptyLineItem()],
                 remarks: '',
                 department: '',
                 status: 'Pending',
@@ -259,50 +651,94 @@ export default function BookingsManager({ currentUser = null, prefillLead = null
                 new_client_company: '',
                 new_client_gst: '',
                 new_client_department: '',
+            };
+            newForm.details = syncBookingTypeQuoteItems(newForm, bookingTypes, {
+                resetGstToForm: true,
+                preserveNightQty: false,
+                isBooking: true,
+                forceDistanceSync: true,
             });
+            setBookingForm(newForm);
         }
         setBookingModalOpen(true);
     };
 
-    const handleAddParking = () => {
-        if (!tempParking.location || !tempParking.amount) return;
-        setBookingForm(prev => ({
-            ...prev,
-            parking_charges: [...prev.parking_charges, { location: tempParking.location, amount: Number(tempParking.amount) }]
-        }));
-        setTempParking({ location: '', amount: '' });
-    };
-
-    const handleRemoveParking = (idx) => {
-        setBookingForm(prev => ({
-            ...prev,
-            parking_charges: prev.parking_charges.filter((_, i) => i !== idx)
-        }));
-    };
-
-    const handleAddBorder = () => {
-        if (!tempBorder.state_name || !tempBorder.amount) return;
-        setBookingForm(prev => ({
-            ...prev,
-            border_taxes: [...prev.border_taxes, { state_name: tempBorder.state_name, amount: Number(tempBorder.amount) }]
-        }));
-        setTempBorder({ state_name: '', amount: '' });
-    };
-
-    const handleRemoveBorder = (idx) => {
-        setBookingForm(prev => ({
-            ...prev,
-            border_taxes: prev.border_taxes.filter((_, i) => i !== idx)
-        }));
-    };
-
     const handleBookingSubmit = async (e) => {
         e.preventDefault();
+        const summary = summarizeQuotation(
+            bookingForm.details,
+            0,
+            bookingForm.discount_amount,
+            getBookingSummaryOptions(bookingForm)
+        );
+        const cleanDetails = summary.items.map(
+            ({ effective_gst_percent, effective_discount, last_gst_percent, ...cleanItem }) => cleanItem
+        );
+        const baseRow = summary.items.find((i) => i.row_key === 'base_package');
+        const extraRow = summary.items.find((i) => i.row_key === 'extra_km');
+        const driverRow = summary.items.find((i) => i.row_key === 'driver_allowance');
+
+        const derivedToll = round2(
+            summary.items
+                .filter((i) => i.row_key === 'toll_tax' || String(i.description || '').toLowerCase().includes('toll'))
+                .reduce((sum, i) => sum + Number(i.base_amount || 0), 0)
+        );
+        const derivedParking = summary.items
+            .filter((i) => String(i.row_key || '').startsWith('parking') || String(i.description || '').toLowerCase().includes('parking'))
+            .filter((i) => Number(i.base_amount || 0) > 0)
+            .map((i) => ({ location: i.description, amount: round2(Number(i.base_amount || 0)) }));
+        const derivedBorder = summary.items
+            .filter((i) => String(i.row_key || '').startsWith('border') || String(i.description || '').toLowerCase().includes('border'))
+            .filter((i) => Number(i.base_amount || 0) > 0)
+            .map((i) => ({ state_name: i.description, amount: round2(Number(i.base_amount || 0)) }));
+
+        const payload = {
+            ...bookingForm,
+            base_price: bookingForm.base_price === '' ? null : Number(bookingForm.base_price),
+            min_km_per_day: bookingForm.min_km_per_day === '' ? null : Number(bookingForm.min_km_per_day),
+            rate_per_km: bookingForm.rate_per_km === '' ? null : Number(bookingForm.rate_per_km),
+            night_charge: bookingForm.night_charge === '' ? null : Number(bookingForm.night_charge),
+            driver_allowance: Boolean(bookingForm.driver_allowance || (driverRow && Number(driverRow.amount) > 0)),
+            night_allowance_amount:
+                bookingForm.driver_allowance &&
+                bookingForm.night_allowance_amount !== null &&
+                bookingForm.night_allowance_amount !== undefined &&
+                bookingForm.night_allowance_amount !== ''
+                    ? Number(bookingForm.night_allowance_amount)
+                    : null,
+            toll_charge: derivedToll,
+            parking_charges: derivedParking,
+            border_taxes: derivedBorder,
+            base_discount: baseRow ? Number(baseRow.effective_discount ?? 0) : Number(bookingForm.base_discount || 0),
+            extra_km_discount: extraRow ? Number(extraRow.effective_discount ?? 0) : Number(bookingForm.extra_km_discount || 0),
+            discount_amount: summary.totalDiscount,
+            gst_enabled: Boolean(bookingForm.gst_enabled),
+            gst_percent: Number(bookingForm.gst_percent || 0),
+            vehicles: (bookingForm.vehicles || []).map((v) => ({
+                vehicle_id: v.vehicle_id || null,
+                vehicle_type: v.vehicle_type || null,
+                driver_id: v.driver_id || null,
+                vehicle_label: v.vehicle_label || null,
+                quantity: Math.max(1, Number(v.quantity || 1)),
+                use_same_schedule: v.use_same_schedule !== false,
+                from_date_time: v.use_same_schedule !== false ? (bookingForm.from_date_time || null) : (v.from_date_time || null),
+                to_date_time: v.use_same_schedule !== false ? (bookingForm.to_date_time || null) : (v.to_date_time || null),
+                base_price: Number(v.base_price || 0),
+                min_km_per_day: Number(v.min_km_per_day || 0),
+                rate_per_km: Number(v.rate_per_km || 0),
+                night_charge: Number(v.night_charge || 0),
+                start_km: v.start_km === '' ? null : Number(v.start_km),
+                end_km: v.end_km === '' ? null : Number(v.end_km),
+                driver_allowance: Boolean(v.driver_allowance),
+                night_allowance_amount: v.night_allowance_amount === '' || v.night_allowance_amount === null ? null : Number(v.night_allowance_amount),
+            })),
+            details: cleanDetails,
+        };
         try {
             if (bookingForm.id) {
-                await axios.put(`/api/bookings/${bookingForm.id}`, bookingForm);
+                await axios.put(`/api/bookings/${bookingForm.id}`, payload);
             } else {
-                await axios.post('/api/bookings', bookingForm);
+                await axios.post('/api/bookings', payload);
             }
             fetchBookings();
             fetchClients(); // refresh client list in case a new client was created
@@ -368,11 +804,10 @@ export default function BookingsManager({ currentUser = null, prefillLead = null
         e.preventDefault();
         try {
             await axios.post('/api/receipts', receiptForm);
-            fetchBookings();
+            const refreshedList = await fetchBookings();
             setReceiptModalOpen(false);
             if (invoiceViewOpen && selectedBooking) {
-                // Update selected booking references
-                const refreshed = bookings.find(b => b.id === selectedBooking.id);
+                const refreshed = refreshedList.find(b => b.id === selectedBooking.id);
                 if (refreshed) setSelectedBooking(refreshed);
             }
         } catch (err) {
@@ -384,9 +819,9 @@ export default function BookingsManager({ currentUser = null, prefillLead = null
         if (window.confirm('Delete this payment receipt?')) {
             try {
                 await axios.delete(`/api/receipts/${receiptId}`);
-                fetchBookings();
+                const refreshedList = await fetchBookings();
                 if (invoiceViewOpen && selectedBooking) {
-                    const refreshed = bookings.find(b => b.id === selectedBooking.id);
+                    const refreshed = refreshedList.find(b => b.id === selectedBooking.id);
                     if (refreshed) setSelectedBooking(refreshed);
                 }
             } catch (err) {
@@ -416,76 +851,17 @@ export default function BookingsManager({ currentUser = null, prefillLead = null
                 setSmsToast({ type: 'error', text: res.data?.error || 'Failed to dispatch SMS' });
             }
         } catch (err) {
-            setSmsToast({ type: 'error', text: err.response?.data?.message || 'Error sending SMS' });
+            setSmsToast({ type: 'error', text: err.response?.data?.error || err.response?.data?.message || 'Error sending SMS' });
         } finally {
             setSmsSendingState({ id: null, type: null });
-            setTimeout(() => setSmsToast(null), 4500);
+            setTimeout(() => setSmsToast(null), 6000);
         }
     };
 
     // ==========================================
     // INVOICE CALCULATOR
     // ==========================================
-    const calculateBilling = (booking) => {
-        if (!booking) return null;
-        
-        const bType = booking.booking_type || {};
-        const ratePerKm = Number(bType.rate_per_km || 0);
-        const minKmPerDay = Number(bType.min_km_per_day || 0);
-        const nightCharge = Number(bType.night_charge || 0);
-        const basePrice = Number(bType.base_price || 0);
-
-        // Days calculation
-        const start = new Date(booking.from_date_time);
-        const end = new Date(booking.to_date_time);
-        const diffHrs = Math.max(1, (end - start) / (1000 * 60 * 60));
-        const days = Math.max(1, Math.ceil(diffHrs / 24));
-
-        // Travel Distance
-        const startKm = Number(booking.start_km || 0);
-        const endKm = Number(booking.end_km || 0);
-        const distance = Math.max(0, endKm - startKm);
-
-        // Billing
-        const basePackageCost = basePrice * days;
-        const packageKm = minKmPerDay * days;
-        const extraKm = Math.max(0, distance - packageKm);
-        const extraKmCost = extraKm * ratePerKm;
-
-        const driverAllow = booking.driver_allowance ? (nightCharge * days) : 0;
-        
-        const toll = Number(booking.toll_charge || 0);
-        
-        const parking = (booking.parking_charges || []).reduce((sum, item) => sum + Number(item.amount || 0), 0);
-        const border = (booking.border_taxes || []).reduce((sum, item) => sum + Number(item.amount || 0), 0);
-
-        const subtotal = basePackageCost + extraKmCost + driverAllow + toll + parking + border;
-        const cgst = subtotal * 0.025; // 2.5%
-        const sgst = subtotal * 0.025; // 2.5%
-        const grandTotal = subtotal + cgst + sgst;
-
-        const paid = (booking.receipts || []).reduce((sum, r) => sum + Number(r.amount || 0), 0);
-        const balance = grandTotal - paid;
-
-        return {
-            days,
-            distance,
-            basePackageCost,
-            packageKm,
-            extraKm,
-            extraKmCost,
-            driverAllow,
-            toll,
-            parking,
-            border,
-            subtotal,
-            cgst,
-            sgst,
-            grandTotal,
-            paid,
-            balance
-        };
-    };
+    const calculateBilling = (booking) => calculateBookingBilling(booking);
 
     // Filter
     const filteredBookings = bookings.filter(b => {
@@ -653,8 +1029,12 @@ export default function BookingsManager({ currentUser = null, prefillLead = null
                                     {/* Fleet assignments */}
                                     <div className="grid grid-cols-2 gap-4 text-[11px] text-slate-600">
                                         <div className="flex items-center gap-1">
-                                            <Car size={13} className="text-slate-400" />
-                                            <span className="truncate">{b.vehicle?.vehicle_number || 'No Vehicle'}</span>
+                                            <Car size={13} className="text-slate-400 shrink-0" />
+                                            <span className="truncate">
+                                                {b.vehicles && b.vehicles.length > 0
+                                                    ? b.vehicles.map((v) => `${v.quantity}× ${v.vehicle_label || v.vehicle_type || v.vehicle?.model || 'Vehicle'}`).join(', ')
+                                                    : (b.vehicle?.vehicle_number || 'No Vehicle')}
+                                            </span>
                                         </div>
                                         <div className="flex items-center gap-1">
                                             <UserCheck size={13} className="text-slate-400" />
@@ -668,6 +1048,11 @@ export default function BookingsManager({ currentUser = null, prefillLead = null
                                             <div>
                                                 <span className="text-slate-400 block text-[10px]">Due Amount</span>
                                                 <span className="font-bold text-slate-800">₹{bill.grandTotal.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</span>
+                                                {bill.driverAllow > 0 && (
+                                                    <span className="block text-[10px] text-indigo-600 font-medium">
+                                                        Incl. Night: ₹{bill.driverAllow.toLocaleString('en-IN')}
+                                                    </span>
+                                                )}
                                             </div>
                                             <div className="text-right">
                                                 <span className="text-slate-400 block text-[10px]">Remaining Balance</span>
@@ -689,7 +1074,7 @@ export default function BookingsManager({ currentUser = null, prefillLead = null
                                             Assign Asset
                                         </button>
                                         <button
-                                            onClick={() => { setSelectedBooking(b); setInvoiceViewOpen(true); }}
+                                            onClick={() => handleOpenBillModal(b)}
                                             className="px-2.5 py-1.5 bg-white border border-slate-200 text-slate-700 hover:text-indigo-600 rounded-md font-medium transition-all flex items-center gap-1"
                                         >
                                             <FileText size={12} /> Bill Details
@@ -753,9 +1138,16 @@ export default function BookingsManager({ currentUser = null, prefillLead = null
             )}
 
             {/* Add / Edit Booking Modal */}
-            {bookingModalOpen && (
+            {bookingModalOpen && (() => {
+                const bookingSummary = summarizeQuotation(
+                    bookingForm.details,
+                    0,
+                    bookingForm.discount_amount,
+                    getBookingSummaryOptions(bookingForm)
+                );
+                return (
                 <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4">
-                    <div className="bg-white rounded-2xl w-full max-w-2xl shadow-xl border border-slate-100 flex flex-col overflow-hidden max-h-[95vh]">
+                    <div className="bg-white rounded-2xl w-full max-w-5xl shadow-xl border border-slate-100 flex flex-col overflow-hidden max-h-[95vh]">
                         <div className="p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50">
                             <h3 className="text-base font-bold text-slate-800">
                                 {bookingForm.id ? 'Modify Booking Entry' : 'Add New Booking Duty'}
@@ -837,7 +1229,7 @@ export default function BookingsManager({ currentUser = null, prefillLead = null
                                     <select
                                         required
                                         value={bookingForm.booking_type_id}
-                                        onChange={(e) => setBookingForm({ ...bookingForm, booking_type_id: e.target.value })}
+                                        onChange={(e) => handleBookingTypeSelect(e.target.value)}
                                         className="w-full bg-slate-50 border border-slate-200 rounded-lg p-2 text-xs outline-none"
                                     >
                                         <option value="">-- Choose Category --</option>
@@ -853,6 +1245,7 @@ export default function BookingsManager({ currentUser = null, prefillLead = null
                                         onChange={(e) => setBookingForm({ ...bookingForm, firm_id: e.target.value })}
                                         className="w-full bg-slate-50 border border-slate-200 rounded-lg p-2 text-xs outline-none"
                                     >
+                                        <option value="">-- Use Firm Setting (Default) --</option>
                                         {firms.map(f => (
                                             <option key={f.id} value={f.id}>{f.name}</option>
                                         ))}
@@ -869,6 +1262,69 @@ export default function BookingsManager({ currentUser = null, prefillLead = null
                                     />
                                 </div>
                             </div>
+
+                            {/* Editable Rates (Auto-populated from Booking Type or Quotation) */}
+                            {(!bookingForm.vehicles || bookingForm.vehicles.length === 0) && (
+                                <div className="bg-indigo-50/40 rounded-xl p-3.5 border border-indigo-100 space-y-2.5">
+                                    <div className="flex items-center justify-between">
+                                        <h5 className="text-[11px] font-bold uppercase tracking-wider text-indigo-900">
+                                            Trip Rates (Editable)
+                                        </h5>
+                                        <span className="text-[10px] text-slate-500">
+                                            Auto-populated from Booking Type / Quotation
+                                        </span>
+                                    </div>
+                                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                                        <div>
+                                            <label className="block text-[10px] text-slate-500 mb-1">Base Price / Day (₹)</label>
+                                            <input
+                                                type="number"
+                                                min="0"
+                                                step="0.01"
+                                                value={bookingForm.base_price}
+                                                onChange={(e) => updateBookingAndSync({ base_price: e.target.value })}
+                                                placeholder="0"
+                                                className="w-full bg-white border border-slate-200 rounded-lg p-2 text-xs font-mono outline-none focus:border-indigo-500"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="block text-[10px] text-slate-500 mb-1">Min KM / Day</label>
+                                            <input
+                                                type="number"
+                                                min="0"
+                                                value={bookingForm.min_km_per_day}
+                                                onChange={(e) => updateBookingAndSync({ min_km_per_day: e.target.value })}
+                                                placeholder="0"
+                                                className="w-full bg-white border border-slate-200 rounded-lg p-2 text-xs font-mono outline-none focus:border-indigo-500"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="block text-[10px] text-slate-500 mb-1">Rate / KM (₹)</label>
+                                            <input
+                                                type="number"
+                                                min="0"
+                                                step="0.01"
+                                                value={bookingForm.rate_per_km}
+                                                onChange={(e) => updateBookingAndSync({ rate_per_km: e.target.value })}
+                                                placeholder="0"
+                                                className="w-full bg-white border border-slate-200 rounded-lg p-2 text-xs font-mono outline-none focus:border-indigo-500"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="block text-[10px] text-slate-500 mb-1">Night Charge / Night (₹)</label>
+                                            <input
+                                                type="number"
+                                                min="0"
+                                                step="0.01"
+                                                value={bookingForm.night_charge}
+                                                onChange={(e) => updateBookingAndSync({ night_charge: e.target.value, night_allowance_amount: null })}
+                                                placeholder="0"
+                                                className="w-full bg-white border border-slate-200 rounded-lg p-2 text-xs font-mono outline-none focus:border-indigo-500"
+                                            />
+                                        </div>
+                                    </div>
+                                </div>
+                            )}
 
                             {/* Route & Times */}
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -900,7 +1356,7 @@ export default function BookingsManager({ currentUser = null, prefillLead = null
                                     <input
                                         type="datetime-local" required
                                         value={bookingForm.from_date_time}
-                                        onChange={(e) => setBookingForm({ ...bookingForm, from_date_time: e.target.value })}
+                                        onChange={(e) => handleBookingScheduleChange({ from_date_time: e.target.value })}
                                         className="w-full bg-slate-50 border border-slate-200 rounded-lg p-2 text-xs outline-none"
                                     />
                                 </div>
@@ -909,7 +1365,7 @@ export default function BookingsManager({ currentUser = null, prefillLead = null
                                     <input
                                         type="datetime-local" required
                                         value={bookingForm.to_date_time}
-                                        onChange={(e) => setBookingForm({ ...bookingForm, to_date_time: e.target.value })}
+                                        onChange={(e) => handleBookingScheduleChange({ to_date_time: e.target.value })}
                                         className="w-full bg-slate-50 border border-slate-200 rounded-lg p-2 text-xs outline-none"
                                     />
                                 </div>
@@ -922,7 +1378,7 @@ export default function BookingsManager({ currentUser = null, prefillLead = null
                                     <input
                                         type="number"
                                         value={bookingForm.start_km}
-                                        onChange={(e) => setBookingForm({ ...bookingForm, start_km: e.target.value })}
+                                        onChange={(e) => updateBookingAndSync({ start_km: e.target.value }, { forceDistanceSync: true })}
                                         placeholder="e.g. 10200"
                                         className="w-full bg-slate-50 border border-slate-200 rounded-lg p-2 text-xs outline-none font-mono"
                                     />
@@ -932,126 +1388,205 @@ export default function BookingsManager({ currentUser = null, prefillLead = null
                                     <input
                                         type="number"
                                         value={bookingForm.end_km}
-                                        onChange={(e) => setBookingForm({ ...bookingForm, end_km: e.target.value })}
+                                        onChange={(e) => updateBookingAndSync({ end_km: e.target.value }, { forceDistanceSync: true })}
                                         placeholder="e.g. 10650"
                                         className="w-full bg-slate-50 border border-slate-200 rounded-lg p-2 text-xs outline-none font-mono"
                                     />
                                 </div>
-                                <div>
-                                    <label className="block text-[11px] text-slate-400 mb-2">Driver Allowance? *</label>
-                                    <div className="flex gap-4 items-center mt-1">
-                                        <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
-                                            <input
-                                                type="radio"
-                                                name="allowance"
-                                                checked={bookingForm.driver_allowance === true}
-                                                onChange={() => setBookingForm({ ...bookingForm, driver_allowance: true })}
-                                                className="text-indigo-600 focus:ring-0"
-                                            /> Yes
-                                        </label>
-                                        <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
-                                            <input
-                                                type="radio"
-                                                name="allowance"
-                                                checked={bookingForm.driver_allowance === false}
-                                                onChange={() => setBookingForm({ ...bookingForm, driver_allowance: false })}
-                                                className="text-indigo-600 focus:ring-0"
-                                            /> No
-                                        </label>
-                                    </div>
-                                </div>
+                                {(!bookingForm.vehicles || bookingForm.vehicles.length === 0) && (() => {
+                                    const calcNights = calculateTripNights(bookingForm.from_date_time, bookingForm.to_date_time);
+                                    const nightRate = Number(
+                                        bookingForm.night_charge !== ''
+                                            ? bookingForm.night_charge
+                                            : (bookingTypes.find((t) => String(t.id) === String(bookingForm.booking_type_id))?.night_charge ?? 0)
+                                    );
+                                    const autoNightTotal = round2(calcNights * nightRate);
+                                    const isManualNight =
+                                        bookingForm.night_allowance_amount !== null &&
+                                        bookingForm.night_allowance_amount !== undefined &&
+                                        bookingForm.night_allowance_amount !== '';
+                                    const isEditingManualNight =
+                                        bookingForm.night_allowance_amount !== null &&
+                                        bookingForm.night_allowance_amount !== undefined;
+                                    const displayedNightTotal = isEditingManualNight
+                                        ? bookingForm.night_allowance_amount
+                                        : (bookingForm.driver_allowance ? String(autoNightTotal) : '0');
+                                    return (
+                                        <div>
+                                            <label className="block text-[11px] text-slate-400 mb-1">
+                                                Driver Allowance? * <span className="text-indigo-600 font-semibold">({calcNights} Night(s))</span>
+                                            </label>
+                                            <div className="flex flex-wrap gap-3 items-center mt-1">
+                                                <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
+                                                    <input
+                                                        type="radio"
+                                                        name="allowance"
+                                                        checked={bookingForm.driver_allowance === true}
+                                                        onChange={() =>
+                                                            updateBookingAndSync(
+                                                                {
+                                                                    driver_allowance: true,
+                                                                    night_allowance_amount: calcNights === 0 ? String(nightRate) : null,
+                                                                },
+                                                                { preserveNightQty: false }
+                                                            )
+                                                        }
+                                                        className="text-indigo-600 focus:ring-0"
+                                                    /> Yes
+                                                </label>
+                                                <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
+                                                    <input
+                                                        type="radio"
+                                                        name="allowance"
+                                                        checked={bookingForm.driver_allowance === false}
+                                                        onChange={() =>
+                                                            updateBookingAndSync({
+                                                                driver_allowance: false,
+                                                                night_allowance_amount: null,
+                                                            })
+                                                        }
+                                                        className="text-indigo-600 focus:ring-0"
+                                                    /> No
+                                                </label>
+                                                <div className="flex items-center gap-1 flex-1 min-w-[115px]">
+                                                    <span className="text-[10px] text-slate-400">₹</span>
+                                                    <input
+                                                        type="number"
+                                                        min="0"
+                                                        step="0.01"
+                                                        value={displayedNightTotal}
+                                                        onChange={(e) => {
+                                                            const val = e.target.value;
+                                                            updateBookingAndSync(
+                                                                {
+                                                                    driver_allowance: val === '' ? calcNights > 0 : Number(val) > 0,
+                                                                    night_allowance_amount: val,
+                                                                },
+                                                                { preserveNightQty: false }
+                                                            );
+                                                        }}
+                                                        onBlur={(e) => {
+                                                            if (e.target.value === '') {
+                                                                updateBookingAndSync(
+                                                                    {
+                                                                        driver_allowance: calcNights > 0,
+                                                                        night_allowance_amount: null,
+                                                                    },
+                                                                    { preserveNightQty: false }
+                                                                );
+                                                            }
+                                                        }}
+                                                        title={`Auto: ${calcNights} Night(s) × ₹${nightRate} = ₹${autoNightTotal}. Edit to override manually.`}
+                                                        className="w-full bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-xs font-mono outline-none focus:border-indigo-500"
+                                                    />
+                                                    {(isManualNight || isEditingManualNight) && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                                updateBookingAndSync(
+                                                                    {
+                                                                        driver_allowance: calcNights > 0,
+                                                                        night_allowance_amount: null,
+                                                                    },
+                                                                    { preserveNightQty: false }
+                                                                )
+                                                            }
+                                                            className="text-[10px] text-indigo-600 hover:underline shrink-0"
+                                                            title={`Reset to auto (${calcNights} × ₹${nightRate} = ₹${autoNightTotal})`}
+                                                        >
+                                                            Auto
+                                                        </button>
+                                                    )}
+                                                </div>
+                                            </div>
+                                        </div>
+                                    );
+                                })()}
                             </div>
 
-                            {/* Toll, Parking, border tax arrays */}
-                            <div className="border-t border-slate-100 pt-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
-                                <div className="space-y-3">
-                                    <h5 className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Toll & Parking Charges</h5>
-                                    <div>
-                                        <label className="block text-[10px] text-slate-400 mb-0.5">Static Toll Tax (₹)</label>
+                            {/* Default GST Bar */}
+                            <div className="bg-slate-50 rounded-xl px-4 py-2.5 border border-slate-100 flex flex-wrap items-center justify-between gap-3">
+                                <div className="flex items-center gap-4 flex-wrap">
+                                    <span className="text-[11px] font-semibold text-slate-600">Default Trip GST:</span>
+                                    <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
                                         <input
-                                            type="number"
-                                            value={bookingForm.toll_charge}
-                                            onChange={(e) => setBookingForm({ ...bookingForm, toll_charge: parseFloat(e.target.value) || 0 })}
-                                            placeholder="Toll tax amount..."
-                                            className="w-full bg-slate-50 border border-slate-200 rounded-lg p-2 text-xs outline-none"
-                                        />
-                                    </div>
-                                    <div className="space-y-2">
-                                        <label className="block text-[10px] text-slate-400 mb-0.5">Location Wise Parking</label>
-                                        <div className="flex gap-2">
-                                            <input
-                                                type="text"
-                                                placeholder="Location (e.g. Airport)"
-                                                value={tempParking.location}
-                                                onChange={(e) => setTempParking({...tempParking, location: e.target.value})}
-                                                className="flex-1 bg-slate-50 border border-slate-200 rounded-lg p-2 text-xs outline-none"
-                                            />
-                                            <input
-                                                type="number"
-                                                placeholder="Amount"
-                                                value={tempParking.amount}
-                                                onChange={(e) => setTempParking({...tempParking, amount: e.target.value})}
-                                                className="w-20 bg-slate-50 border border-slate-200 rounded-lg p-2 text-xs outline-none"
-                                            />
-                                            <button
-                                                type="button"
-                                                onClick={handleAddParking}
-                                                className="px-3 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-lg font-bold text-xs"
-                                            >
-                                                Add
-                                            </button>
-                                        </div>
-
-                                        <div className="flex flex-wrap gap-2 mt-1.5">
-                                            {bookingForm.parking_charges.map((item, idx) => (
-                                                <span key={idx} className="inline-flex items-center gap-1.5 bg-slate-100 border border-slate-200 rounded px-2 py-0.5 text-[10px] text-slate-600 font-semibold font-mono">
-                                                    {item.location}: ₹{item.amount}
-                                                    <button type="button" onClick={() => handleRemoveParking(idx)} className="text-rose-500 hover:text-rose-700">×</button>
-                                                </span>
-                                            ))}
-                                        </div>
-                                    </div>
-                                </div>
-
-                                <div className="space-y-3">
-                                    <h5 className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Border Entry Taxes</h5>
-                                    <div className="space-y-2">
-                                        <label className="block text-[10px] text-slate-400 mb-0.5">State Wise Border Tax</label>
-                                        <div className="flex gap-2">
-                                            <input
-                                                type="text"
-                                                placeholder="State Name (e.g. Haryana)"
-                                                value={tempBorder.state_name}
-                                                onChange={(e) => setTempBorder({...tempBorder, state_name: e.target.value})}
-                                                className="flex-1 bg-slate-50 border border-slate-200 rounded-lg p-2 text-xs outline-none"
-                                            />
+                                            type="radio"
+                                            name="booking_gst_enabled"
+                                            checked={bookingForm.gst_enabled === true}
+                                            onChange={() =>
+                                                updateBookingAndSync(
+                                                    {
+                                                        gst_enabled: true,
+                                                        gst_percent: Number(bookingForm.gst_percent) > 0 ? bookingForm.gst_percent : 5,
+                                                    },
+                                                    { resetGstToForm: true }
+                                                )
+                                            }
+                                            className="text-indigo-600 focus:ring-0"
+                                        /> Yes (Include GST)
+                                    </label>
+                                    <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
+                                        <input
+                                            type="radio"
+                                            name="booking_gst_enabled"
+                                            checked={bookingForm.gst_enabled === false}
+                                            onChange={() =>
+                                                updateBookingAndSync({ gst_enabled: false }, { resetGstToForm: true })
+                                            }
+                                            className="text-indigo-600 focus:ring-0"
+                                        /> No (Without GST)
+                                    </label>
+                                    {bookingForm.gst_enabled && (
+                                        <div className="flex items-center gap-1.5">
+                                            <span className="text-[11px] text-slate-400">Rate:</span>
                                             <input
                                                 type="number"
-                                                placeholder="Amount"
-                                                value={tempBorder.amount}
-                                                onChange={(e) => setTempBorder({...tempBorder, amount: e.target.value})}
-                                                className="w-20 bg-slate-50 border border-slate-200 rounded-lg p-2 text-xs outline-none"
+                                                min="0"
+                                                max="100"
+                                                step="0.01"
+                                                value={bookingForm.gst_percent}
+                                                onChange={(e) =>
+                                                    updateBookingAndSync({ gst_percent: e.target.value }, { resetGstToForm: true })
+                                                }
+                                                className="w-20 bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs outline-none focus:border-indigo-500"
                                             />
-                                            <button
-                                                type="button"
-                                                onClick={handleAddBorder}
-                                                className="px-3 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-lg font-bold text-xs"
-                                            >
-                                                Add
-                                            </button>
+                                            <span className="text-xs text-slate-500">%</span>
                                         </div>
-
-                                        <div className="flex flex-wrap gap-2 mt-1.5">
-                                            {bookingForm.border_taxes.map((item, idx) => (
-                                                <span key={idx} className="inline-flex items-center gap-1.5 bg-slate-100 border border-slate-200 rounded px-2 py-0.5 text-[10px] text-slate-600 font-semibold font-mono">
-                                                    {item.state_name}: ₹{item.amount}
-                                                    <button type="button" onClick={() => handleRemoveBorder(idx)} className="text-rose-500 hover:text-rose-700">×</button>
-                                                </span>
-                                            ))}
-                                        </div>
-                                    </div>
+                                    )}
                                 </div>
+                                <span className="text-[11px] text-slate-400">
+                                    Each row below can also have its own Rate, Discount &amp; GST %
+                                </span>
                             </div>
+
+                            {/* Multi-Vehicle Fleet Selector */}
+                            <FleetVehiclesSelector
+                                vehicles={bookingForm.vehicles || []}
+                                fleetOptions={vehicles}
+                                drivers={drivers}
+                                bookingType={bookingTypes.find((t) => String(t.id) === String(bookingForm.booking_type_id)) || null}
+                                isBooking={true}
+                                tripFromDateTime={bookingForm.from_date_time}
+                                tripToDateTime={bookingForm.to_date_time}
+                                onAddVehicle={handleAddBookingVehicle}
+                                onUpdateVehicle={handleUpdateBookingVehicle}
+                                onRemoveVehicle={handleRemoveBookingVehicle}
+                            />
+
+                            {/* Quotation-style Row & Column Line Items Editor */}
+                            <LineItemsEditor
+                                title="Booking Charges Details"
+                                subtitle="Add multiple rows (toll tax, parking, border entry, extra duties), and edit Qty, Rate, Discount & GST % per row."
+                                items={bookingForm.details}
+                                summary={bookingSummary}
+                                totalDiscount={bookingForm.discount_amount}
+                                onAddItem={handleAddBookingItem}
+                                onChangeItem={handleBookingItemChange}
+                                onRemoveItem={handleRemoveBookingItem}
+                                onTotalDiscountChange={(val) =>
+                                    setBookingForm((prev) => ({ ...prev, discount_amount: val }))
+                                }
+                            />
 
                             {/* Remarks & status */}
                             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 border-t border-slate-100 pt-4">
@@ -1098,7 +1633,8 @@ export default function BookingsManager({ currentUser = null, prefillLead = null
                         </form>
                     </div>
                 </div>
-            )}
+                );
+            })()}
 
             {/* Asset Allocation Modal */}
             {allocateModalOpen && (
@@ -1235,24 +1771,162 @@ export default function BookingsManager({ currentUser = null, prefillLead = null
                             </div>
                         </div>
 
+                        {/* Bill GST Option Bar (No Print) */}
+                        <div className="bg-slate-50 border-b border-slate-200 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 no-print">
+                            <div className="flex items-center gap-3 flex-wrap">
+                                <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                                    <input
+                                        type="checkbox"
+                                        disabled={savingGst}
+                                        checked={selectedBooking.gst_enabled !== undefined && selectedBooking.gst_enabled !== null ? Boolean(selectedBooking.gst_enabled) : true}
+                                        onChange={(e) => handleUpdateBillGst(e.target.checked)}
+                                        className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                                    />
+                                    Apply GST on Bill
+                                </label>
+
+                                {(selectedBooking.gst_enabled !== undefined && selectedBooking.gst_enabled !== null ? Boolean(selectedBooking.gst_enabled) : true) ? (
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                        {[5, 12, 18].map((rate) => {
+                                            const active = Number(selectedBooking.gst_percent ?? 5) === rate;
+                                            return (
+                                                <button
+                                                    key={rate}
+                                                    type="button"
+                                                    disabled={savingGst}
+                                                    onClick={() => handleUpdateBillGst(true, rate)}
+                                                    className={`px-2 py-0.5 rounded text-[11px] font-bold border transition-colors ${
+                                                        active
+                                                            ? 'bg-indigo-600 text-white border-indigo-600'
+                                                            : 'bg-white text-slate-600 border-slate-200 hover:border-indigo-300'
+                                                    }`}
+                                                >
+                                                    {rate}%
+                                                </button>
+                                            );
+                                        })}
+                                        <div className="flex items-center gap-1 ml-1">
+                                            <input
+                                                type="number"
+                                                min="0"
+                                                max="100"
+                                                step="0.01"
+                                                value={billGstInput}
+                                                onChange={(e) => {
+                                                    const val = e.target.value;
+                                                    setBillGstInput(val);
+                                                    setSelectedBooking((prev) => ({
+                                                        ...prev,
+                                                        gst_enabled: true,
+                                                        gst_percent: val === '' ? 0 : Number(val),
+                                                    }));
+                                                }}
+                                                onKeyDown={(e) => {
+                                                    if (e.key === 'Enter') {
+                                                        e.preventDefault();
+                                                        handleUpdateBillGst(true, billGstInput);
+                                                    }
+                                                }}
+                                                className="w-16 bg-white border border-slate-200 rounded px-2 py-0.5 text-xs outline-none focus:border-indigo-500"
+                                            />
+                                            <span className="text-[11px] text-slate-500">%</span>
+                                            <button
+                                                type="button"
+                                                disabled={savingGst}
+                                                onClick={() => handleUpdateBillGst(true, billGstInput)}
+                                                className="px-2 py-0.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded text-[11px] font-semibold"
+                                            >
+                                                {savingGst ? 'Saving...' : 'Apply'}
+                                            </button>
+                                        </div>
+                                    </div>
+                                ) : (
+                                    <span className="text-[11px] font-semibold text-slate-500 bg-slate-200/70 px-2 py-0.5 rounded">
+                                        No GST Applied
+                                    </span>
+                                )}
+                                <div className="flex items-center gap-1.5">
+                                    <span className="text-[11px] font-semibold text-slate-600">Total Disc (₹):</span>
+                                    <input
+                                        type="number"
+                                        min="0"
+                                        step="0.01"
+                                        value={billDiscountInput}
+                                        onChange={(e) => {
+                                            const val = e.target.value;
+                                            setBillDiscountInput(val);
+                                            setSelectedBooking((prev) => ({
+                                                ...prev,
+                                                discount_amount: val === '' ? 0 : Number(val),
+                                            }));
+                                        }}
+                                        onKeyDown={(e) => {
+                                            if (e.key === 'Enter') {
+                                                e.preventDefault();
+                                                handleUpdateBillGst(
+                                                    selectedBooking.gst_enabled !== undefined && selectedBooking.gst_enabled !== null ? Boolean(selectedBooking.gst_enabled) : true,
+                                                    billGstInput,
+                                                    billDiscountInput
+                                                );
+                                            }
+                                        }}
+                                        className="w-20 bg-white border border-slate-200 rounded px-2 py-0.5 text-xs outline-none focus:border-indigo-500 font-mono"
+                                    />
+                                    <button
+                                        type="button"
+                                        disabled={savingGst}
+                                        onClick={() => handleUpdateBillGst(
+                                            selectedBooking.gst_enabled !== undefined && selectedBooking.gst_enabled !== null ? Boolean(selectedBooking.gst_enabled) : true,
+                                            billGstInput,
+                                            billDiscountInput
+                                        )}
+                                        className="px-2 py-0.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded text-[11px] font-semibold"
+                                    >
+                                        {savingGst ? 'Saving...' : 'Save'}
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+
                         {/* Content Area */}
                         <div className="flex-1 overflow-hidden flex flex-col md:flex-row divide-y md:divide-y-0 md:divide-x divide-slate-100">
                             {/* Invoice Sheet column */}
                             <div className="flex-1 overflow-y-auto p-6 bg-white print-area">
                                 {(() => {
                                     const bill = calculateBilling(selectedBooking);
-                                    const firm = selectedBooking.firm || firms[0] || {};
+                                    const firm = resolveBillFirm(selectedBooking, primaryFirm, firms);
                                     return (
                                         <div className="space-y-6 text-xs text-slate-700">
-                                            {/* Invoice Header */}
-                                            <div className="flex justify-between items-start border-b border-slate-200 pb-5">
+                                            {/* Invoice Header (Dynamic from Firm Setting) */}
+                                            <div className="flex justify-between items-start gap-6 border-b border-slate-200 pb-5">
                                                 <div>
-                                                    <img src="/images/logo.webp" alt="Rover Rajasthan" className="h-14 object-contain mb-2" />
-                                                    <h2 className="text-lg font-extrabold text-slate-800">{firm.name || 'Swift Travels & Tours'}</h2>
-                                                    <p className="text-slate-500 text-[10px] max-w-[200px] leading-relaxed mt-1">
-                                                        {firm.address || '102, Connaught Place, New Delhi'}
-                                                    </p>
-                                                    {firm.gst_number && <p className="text-[10px] text-slate-400 font-mono mt-1">GSTIN: {firm.gst_number}</p>}
+                                                    <img
+                                                        src={firm.logo || '/images/logo.webp'}
+                                                        alt={firm.name || 'Rover Rajasthan'}
+                                                        className="h-14 object-contain mb-2"
+                                                    />
+                                                    <h2 className="text-lg font-extrabold text-slate-800">{firm.name || 'Rover Rajasthan'}</h2>
+                                                    {firm.address && (
+                                                        <p className="text-slate-500 text-[10px] max-w-[260px] leading-relaxed mt-1 whitespace-pre-line">
+                                                            {firm.address}
+                                                        </p>
+                                                    )}
+                                                    {firm.phone && (
+                                                        <p className="text-slate-600 text-[10px] mt-1">
+                                                            Phone: <span className="font-semibold text-slate-800">{firm.phone}</span>
+                                                        </p>
+                                                    )}
+                                                    {firm.email && (
+                                                        <p className="text-slate-600 text-[10px]">
+                                                            Email: <span className="font-semibold text-slate-800">{firm.email}</span>
+                                                        </p>
+                                                    )}
+                                                    {firm.gst_number && (
+                                                        <p className="text-[10px] text-slate-500 font-mono mt-1">GSTIN: {firm.gst_number}</p>
+                                                    )}
+                                                    {firm.pan_number && (
+                                                        <p className="text-[10px] text-slate-500 font-mono">PAN: {firm.pan_number}</p>
+                                                    )}
                                                 </div>
                                                 <div className="text-right">
                                                     <h1 className="text-xl font-black text-indigo-600 tracking-wider">DUTY INVOICE</h1>
@@ -1309,54 +1983,30 @@ export default function BookingsManager({ currentUser = null, prefillLead = null
                                                         <th className="p-2.5 font-bold text-slate-600">Charge Head Description</th>
                                                         <th className="p-2.5 font-bold text-slate-600 text-center">Unit / Days</th>
                                                         <th className="p-2.5 font-bold text-slate-600 text-right">Rate (₹)</th>
+                                                        <th className="p-2.5 font-bold text-slate-600 text-right">Disc. (₹)</th>
+                                                        <th className="p-2.5 font-bold text-slate-600 text-center">GST</th>
                                                         <th className="p-2.5 font-bold text-slate-600 text-right">Amount (₹)</th>
                                                     </tr>
                                                 </thead>
                                                 <tbody className="divide-y divide-slate-100">
-                                                    <tr>
-                                                        <td className="p-2.5 font-medium text-slate-700">{selectedBooking.booking_type?.name || 'Local'} Package (Min {bill.packageKm} KM)</td>
-                                                        <td className="p-2.5 text-center">{bill.days} Day(s)</td>
-                                                        <td className="p-2.5 text-right">{Number(selectedBooking.booking_type?.base_price || 0).toFixed(2)}</td>
-                                                        <td className="p-2.5 text-right font-semibold">{Number(bill.basePackageCost).toFixed(2)}</td>
-                                                    </tr>
-                                                    {bill.extraKm > 0 && (
-                                                        <tr>
-                                                            <td className="p-2.5 font-medium text-slate-700">Extra Distance Charges ({bill.extraKm} KM)</td>
-                                                            <td className="p-2.5 text-center">{bill.extraKm} KM</td>
-                                                            <td className="p-2.5 text-right">{Number(selectedBooking.booking_type?.rate_per_km || 0).toFixed(2)}</td>
-                                                            <td className="p-2.5 text-right font-semibold">{Number(bill.extraKmCost).toFixed(2)}</td>
-                                                        </tr>
-                                                    )}
-                                                    {bill.driverAllow > 0 && (
-                                                        <tr>
-                                                            <td className="p-2.5 font-medium text-slate-700">Driver Night Allowance</td>
-                                                            <td className="p-2.5 text-center">{bill.days} Night(s)</td>
-                                                            <td className="p-2.5 text-right">{Number(selectedBooking.booking_type?.night_charge || 0).toFixed(2)}</td>
-                                                            <td className="p-2.5 text-right font-semibold">{Number(bill.driverAllow).toFixed(2)}</td>
-                                                        </tr>
-                                                    )}
-                                                    {bill.toll > 0 && (
-                                                        <tr>
-                                                            <td className="p-2.5 font-medium text-slate-700">Static Toll charges</td>
-                                                            <td className="p-2.5 text-center">-</td>
-                                                            <td className="p-2.5 text-right">-</td>
-                                                            <td className="p-2.5 text-right font-semibold">{Number(bill.toll).toFixed(2)}</td>
-                                                        </tr>
-                                                    )}
-                                                    {selectedBooking.parking_charges?.map((item, idx) => (
-                                                        <tr key={`p-${idx}`}>
-                                                            <td className="p-2.5 font-medium text-slate-700 text-slate-500">Parking Fee at {item.location}</td>
-                                                            <td className="p-2.5 text-center">-</td>
-                                                            <td className="p-2.5 text-right">-</td>
-                                                            <td className="p-2.5 text-right font-semibold">{Number(item.amount).toFixed(2)}</td>
-                                                        </tr>
-                                                    ))}
-                                                    {selectedBooking.border_taxes?.map((item, idx) => (
-                                                        <tr key={`b-${idx}`}>
-                                                            <td className="p-2.5 font-medium text-slate-700 text-slate-500">State entry border tax - {item.state_name}</td>
-                                                            <td className="p-2.5 text-center">-</td>
-                                                            <td className="p-2.5 text-right">-</td>
-                                                            <td className="p-2.5 text-right font-semibold">{Number(item.amount).toFixed(2)}</td>
+                                                    {bill.items.map((item, idx) => (
+                                                        <tr key={idx}>
+                                                            <td className="p-2.5 font-medium text-slate-700">{item.description}</td>
+                                                            <td className="p-2.5 text-center">{item.qty}</td>
+                                                            <td className="p-2.5 text-right">{Number(item.rate || 0).toFixed(2)}</td>
+                                                            <td className="p-2.5 text-right text-rose-600">
+                                                                {Number(item.effective_discount ?? item.discount ?? 0) > 0
+                                                                    ? `-${Number(item.effective_discount ?? item.discount).toFixed(2)}`
+                                                                    : '-'}
+                                                            </td>
+                                                            <td className="p-2.5 text-center text-[10px] font-semibold text-slate-600">
+                                                                {item.has_gst && Number(item.effective_gst_percent ?? item.gst_percent ?? 0) > 0 ? (
+                                                                    `${formatRateLabel(item.effective_gst_percent ?? item.gst_percent)}%`
+                                                                ) : (
+                                                                    <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 text-[10px]">No GST</span>
+                                                                )}
+                                                            </td>
+                                                            <td className="p-2.5 text-right font-semibold">{Number(item.base_amount ?? item.amount ?? 0).toFixed(2)}</td>
                                                         </tr>
                                                     ))}
                                                 </tbody>
@@ -1364,18 +2014,70 @@ export default function BookingsManager({ currentUser = null, prefillLead = null
 
                                             {/* Calculations */}
                                             <div className="border-t border-slate-200 pt-3 space-y-1.5 text-right font-mono text-[11px]">
+                                                {bill.rowDiscountTotal > 0 && (
+                                                    <div className="flex justify-between text-rose-600">
+                                                        <span>Row Discounts Applied:</span>
+                                                        <span className="font-semibold">- ₹{bill.rowDiscountTotal.toFixed(2)}</span>
+                                                    </div>
+                                                )}
+                                                {bill.minBaseAdjustment > 0 && (
+                                                    <div className="flex justify-between text-amber-700">
+                                                        <span>Min. Base Price Adjustment (Floor ₹{bill.minBasePrice.toFixed(2)}):</span>
+                                                        <span className="font-semibold">+ ₹{bill.minBaseAdjustment.toFixed(2)}</span>
+                                                    </div>
+                                                )}
+                                                <div className="flex justify-between">
+                                                    <span className="text-slate-400">Taxable Service Charges:</span>
+                                                    <span className="font-semibold text-slate-700">₹{bill.taxableSubtotal.toFixed(2)}</span>
+                                                </div>
+                                                {bill.nonTaxableCharges > 0 && (
+                                                    <div className="flex justify-between">
+                                                        <span className="text-slate-400">Non-GST Charges (Toll / Park / Border / Driver):</span>
+                                                        <span className="font-semibold text-slate-700">₹{bill.nonTaxableCharges.toFixed(2)}</span>
+                                                    </div>
+                                                )}
                                                 <div className="flex justify-between">
                                                     <span className="text-slate-400">Duty Subtotal:</span>
                                                     <span className="font-semibold text-slate-700">₹{bill.subtotal.toFixed(2)}</span>
                                                 </div>
-                                                <div className="flex justify-between">
-                                                    <span className="text-slate-400">CGST (2.5%):</span>
-                                                    <span className="font-semibold text-slate-700">₹{bill.cgst.toFixed(2)}</span>
-                                                </div>
-                                                <div className="flex justify-between">
-                                                    <span className="text-slate-400">SGST (2.5%):</span>
-                                                    <span className="font-semibold text-slate-700">₹{bill.sgst.toFixed(2)}</span>
-                                                </div>
+                                                {bill.totalGst > 0 && bill.breakdown && bill.breakdown.length > 0 ? (
+                                                    bill.breakdown.length === 1 ? (
+                                                        <>
+                                                            <div className="flex justify-between">
+                                                                <span className="text-slate-400">
+                                                                    CGST ({formatRateLabel(bill.breakdown[0].rate / 2)}% on ₹{Number(bill.breakdown[0].taxableAmount ?? bill.breakdown[0].taxable_amount ?? 0).toFixed(2)}):
+                                                                </span>
+                                                                <span className="font-semibold text-slate-700">₹{bill.cgst.toFixed(2)}</span>
+                                                            </div>
+                                                            <div className="flex justify-between">
+                                                                <span className="text-slate-400">
+                                                                    SGST ({formatRateLabel(bill.breakdown[0].rate / 2)}% on ₹{Number(bill.breakdown[0].taxableAmount ?? bill.breakdown[0].taxable_amount ?? 0).toFixed(2)}):
+                                                                </span>
+                                                                <span className="font-semibold text-slate-700">₹{bill.sgst.toFixed(2)}</span>
+                                                            </div>
+                                                        </>
+                                                    ) : (
+                                                        bill.breakdown.map((grp) => (
+                                                            <div key={grp.rateLabel} className="flex justify-between">
+                                                                <span className="text-slate-400">
+                                                                    GST ({grp.rateLabel}% on ₹{Number(grp.taxableAmount).toFixed(2)}):
+                                                                </span>
+                                                                <span className="font-semibold text-slate-700">₹{Number(grp.gstAmount).toFixed(2)}</span>
+                                                            </div>
+                                                        ))
+                                                    )
+                                                ) : (
+                                                    <div className="flex justify-between">
+                                                        <span className="text-slate-400">Tax (GST):</span>
+                                                        <span className="font-medium text-slate-500">Not Applicable (No GST)</span>
+                                                    </div>
+                                                )}
+                                                {bill.totalDiscount > 0 && (
+                                                    <div className="flex justify-between text-rose-600">
+                                                        <span>Total Bill Discount:</span>
+                                                        <span className="font-semibold">- ₹{bill.totalDiscount.toFixed(2)}</span>
+                                                    </div>
+                                                )}
                                                 <div className="flex justify-between border-t border-dashed border-slate-200 pt-2 font-bold text-xs">
                                                     <span>Grand Total Due:</span>
                                                     <span className="text-slate-900">₹{bill.grandTotal.toFixed(2)}</span>
@@ -1393,12 +2095,12 @@ export default function BookingsManager({ currentUser = null, prefillLead = null
                                             </div>
 
                                             {/* Bank transfer info */}
-                                            {firm.bank_name && (
+                                            {(firm.bank_name || firm.bank_account_no || firm.bank_ifsc) && (
                                                 <div className="bg-slate-50 border border-slate-100 rounded-lg p-3 text-[10px] text-slate-500 space-y-0.5">
                                                     <span className="font-bold text-slate-700 uppercase tracking-wider block mb-1">Direct Bank Transfer Details</span>
-                                                    <div className="flex justify-between"><span>Bank:</span><span>{firm.bank_name}</span></div>
-                                                    <div className="flex justify-between"><span>Account Number:</span><span>{firm.bank_account_no}</span></div>
-                                                    <div className="flex justify-between"><span>IFSC Code:</span><span>{firm.bank_ifsc}</span></div>
+                                                    {firm.bank_name && <div className="flex justify-between"><span>Bank:</span><span>{firm.bank_name}</span></div>}
+                                                    {firm.bank_account_no && <div className="flex justify-between"><span>Account Number:</span><span>{firm.bank_account_no}</span></div>}
+                                                    {firm.bank_ifsc && <div className="flex justify-between"><span>IFSC Code:</span><span>{firm.bank_ifsc}</span></div>}
                                                 </div>
                                             )}
                                         </div>

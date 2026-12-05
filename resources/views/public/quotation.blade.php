@@ -3,7 +3,7 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Quotation #{{ $quotation->quotation_number }} - Rover Rajasthan</title>
+    <title>Quotation #{{ $quotation->quotation_number }} - {{ $firm?->name ?: 'Rover Rajasthan' }}</title>
     
     <!-- Fonts -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -48,14 +48,24 @@
 
     <div class="max-w-4xl mx-auto space-y-4">
         
+        @php
+            $firmName = $firm?->name ?: 'Rover Rajasthan';
+            $firmInitials = collect(explode(' ', $firmName))
+                ->filter()
+                ->map(fn ($word) => strtoupper(mb_substr($word, 0, 1)))
+                ->take(2)
+                ->implode('') ?: 'RR';
+            $summary = $quotation->taxSummary();
+        @endphp
+
         <!-- Top Action Bar (No Print) -->
         <div class="no-print flex flex-wrap items-center justify-between gap-3 bg-white p-4 rounded-2xl shadow-sm border border-slate-200">
             <div class="flex items-center gap-2">
                 <span class="inline-flex items-center justify-center w-8 h-8 rounded-full bg-indigo-50 text-indigo-600 font-bold text-sm">
-                    RR
+                    {{ $firmInitials }}
                 </span>
                 <div>
-                    <h1 class="font-bold text-sm text-slate-800">Rover Rajasthan Tour & Travels</h1>
+                    <h1 class="font-bold text-sm text-slate-800">{{ $firmName }}</h1>
                     <p class="text-xs text-slate-400">Official Travel Quotation Document</p>
                 </div>
             </div>
@@ -85,11 +95,13 @@
                             <span>Quotation Document</span>
                         </div>
                         <h2 class="text-2xl sm:text-3xl font-extrabold tracking-tight">
-                            {{ $firm?->name ?: 'Rover Rajasthan' }}
+                            {{ $firmName }}
                         </h2>
-                        <p class="text-xs sm:text-sm text-slate-300 mt-1 max-w-md">
-                            {{ $firm?->address ?: 'Jaipur, Rajasthan, India' }}
-                        </p>
+                        @if(!empty($firm?->address))
+                            <p class="text-xs sm:text-sm text-slate-300 mt-1 max-w-md whitespace-pre-line">
+                                {{ $firm->address }}
+                            </p>
+                        @endif
                         <div class="flex flex-wrap items-center gap-4 text-xs text-slate-300 mt-2">
                             @if(!empty($firm?->phone))
                                 <span>Phone: <strong class="text-white">{{ $firm->phone }}</strong></span>
@@ -99,6 +111,9 @@
                             @endif
                             @if(!empty($firm?->gst_number))
                                 <span>GSTIN: <strong class="text-white font-mono">{{ $firm->gst_number }}</strong></span>
+                            @endif
+                            @if(!empty($firm?->pan_number))
+                                <span>PAN: <strong class="text-white font-mono">{{ $firm->pan_number }}</strong></span>
                             @endif
                         </div>
                     </div>
@@ -142,10 +157,12 @@
                 <div class="sm:text-right">
                     <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">Branch / Service Desk:</h3>
                     <div class="text-sm font-semibold text-slate-800">
-                        {{ $branch?->name ?: 'Jaipur Head Office' }}
+                        {{ $branch?->name ?: $firmName }}
                     </div>
                     @if(!empty($branch?->phone))
                         <div class="text-xs text-slate-500 mt-1">Branch Helpline: {{ $branch->phone }}</div>
+                    @elseif(!empty($firm?->phone))
+                        <div class="text-xs text-slate-500 mt-1">Office Helpline: {{ $firm->phone }}</div>
                     @endif
                     <div class="text-xs text-slate-400 mt-1">
                         Validity: 15 days from issue date
@@ -155,6 +172,41 @@
 
             <!-- Itemized Details Table -->
             <div class="p-6 sm:p-8">
+                @if($quotation->bookingType || $quotation->from_place || $quotation->to_place || $quotation->from_date_time || $quotation->to_date_time || $quotation->estimated_work || $quotation->estimated_km)
+                    <div class="mb-6 bg-indigo-50/60 border border-indigo-100 rounded-xl p-4 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                        <div class="space-y-1">
+                            @if($quotation->bookingType)
+                                <div><span class="font-bold uppercase text-[10px] text-slate-500">Duty Type:</span> <strong class="text-slate-800">{{ $quotation->bookingType->name }}</strong></div>
+                            @endif
+                            @if(!empty($quotation->from_place) || !empty($quotation->to_place))
+                                <div><span class="font-bold uppercase text-[10px] text-slate-500">Route:</span> <strong class="text-slate-800">{{ $quotation->from_place ?: 'TBD' }} &rarr; {{ $quotation->to_place ?: 'TBD' }}</strong></div>
+                            @endif
+                            @if(!empty($quotation->estimated_work))
+                                <div><span class="font-bold uppercase text-[10px] text-slate-500">Estimated Work:</span> <span class="text-slate-700">{{ $quotation->estimated_work }}</span></div>
+                            @endif
+                            @if($quotation->vehicles && $quotation->vehicles->count() > 0)
+                                <div>
+                                    <span class="font-bold uppercase text-[10px] text-slate-500">Fleet:</span>
+                                    <strong class="text-indigo-700">
+                                        {{ $quotation->vehicles->map(fn ($v) => ($v->quantity > 1 ? "{$v->quantity}× " : '') . ($v->vehicle_label ?: ($v->vehicle?->model ?: 'Vehicle')))->implode(', ') }}
+                                    </strong>
+                                </div>
+                            @endif
+                        </div>
+                        <div class="sm:text-right space-y-1">
+                            @if($quotation->from_date_time)
+                                <div><span class="font-bold uppercase text-[10px] text-slate-500">Departure:</span> <strong class="text-slate-800">{{ $quotation->from_date_time->format('d M, Y h:i A') }}</strong></div>
+                            @endif
+                            @if($quotation->to_date_time)
+                                <div><span class="font-bold uppercase text-[10px] text-slate-500">Arrival:</span> <strong class="text-slate-800">{{ $quotation->to_date_time->format('d M, Y h:i A') }}</strong></div>
+                            @endif
+                            @if(!empty($quotation->estimated_km))
+                                <div><span class="font-bold uppercase text-[10px] text-slate-500">Estimated Distance:</span> <strong class="text-slate-800">{{ $quotation->estimated_km }} KM</strong></div>
+                            @endif
+                        </div>
+                    </div>
+                @endif
+
                 <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400 mb-4">Trip Package & Rate Breakdown</h3>
                 
                 <div class="overflow-x-auto border border-slate-200 rounded-xl">
@@ -165,15 +217,13 @@
                                 <th class="py-3 px-4 font-bold">Service / Description</th>
                                 <th class="py-3 px-4 font-bold text-center">Qty / Days</th>
                                 <th class="py-3 px-4 font-bold text-right">Rate (₹)</th>
+                                <th class="py-3 px-4 font-bold text-right">Disc. (₹)</th>
+                                <th class="py-3 px-4 font-bold text-center">GST (%)</th>
                                 <th class="py-3 px-4 font-bold text-right">Amount (₹)</th>
                             </tr>
                         </thead>
                         <tbody class="divide-y divide-slate-100 text-sm">
-                            @php
-                                $details = is_string($quotation->details) ? json_decode($quotation->details, true) : ($quotation->details ?: []);
-                            @endphp
-
-                            @forelse($details as $index => $item)
+                            @forelse($summary['items'] as $index => $item)
                                 <tr class="hover:bg-slate-50/50">
                                     <td class="py-3.5 px-4 font-mono text-xs text-slate-400">{{ $index + 1 }}</td>
                                     <td class="py-3.5 px-4 font-medium text-slate-800">
@@ -185,21 +235,98 @@
                                     <td class="py-3.5 px-4 text-right font-mono text-slate-600">
                                         ₹{{ number_format((float)($item['rate'] ?? 0), 2) }}
                                     </td>
+                                    <td class="py-3.5 px-4 text-right font-mono text-rose-600">
+                                        @if((float)($item['discount'] ?? 0) > 0)
+                                            -₹{{ number_format((float)$item['discount'], 2) }}
+                                        @else
+                                            <span class="text-slate-300">&mdash;</span>
+                                        @endif
+                                    </td>
+                                    <td class="py-3.5 px-4 text-center font-mono text-slate-600">
+                                        @if(!empty($item['has_gst']) && (float)($item['gst_percent'] ?? 0) > 0)
+                                            @php
+                                                $rateLabel = rtrim(rtrim(number_format((float)$item['gst_percent'], 2, '.', ''), '0'), '.');
+                                            @endphp
+                                            <div class="font-semibold text-slate-700">{{ $rateLabel }}%</div>
+                                            <div class="text-[11px] text-slate-400">₹{{ number_format((float)($item['gst_amount'] ?? 0), 2) }}</div>
+                                        @else
+                                            <span class="inline-flex items-center px-2 py-0.5 rounded bg-slate-100 text-slate-500 text-[11px] font-sans font-medium">No GST</span>
+                                        @endif
+                                    </td>
                                     <td class="py-3.5 px-4 text-right font-mono font-bold text-slate-800">
                                         ₹{{ number_format((float)($item['amount'] ?? 0), 2) }}
                                     </td>
                                 </tr>
                             @empty
                                 <tr>
-                                    <td colspan="5" class="py-6 text-center text-slate-400 text-sm">
+                                    <td colspan="7" class="py-6 text-center text-slate-400 text-sm">
                                         No itemized rows specified.
                                     </td>
                                 </tr>
                             @endforelse
                         </tbody>
                         <tfoot>
+                            @if((float)($summary['row_discount_total'] ?? 0) > 0)
+                                <tr class="bg-slate-50/50 border-t border-slate-200 text-xs text-rose-600">
+                                    <td colspan="6" class="py-2 px-6 text-right font-medium">
+                                        Row Discounts:
+                                    </td>
+                                    <td class="py-2 px-4 text-right font-mono font-semibold">
+                                        - ₹{{ number_format((float)$summary['row_discount_total'], 2) }}
+                                    </td>
+                                </tr>
+                            @endif
+                            @if((float)($summary['min_base_adjustment'] ?? 0) > 0)
+                                <tr class="bg-amber-50/60 border-t border-slate-200 text-xs text-amber-700">
+                                    <td colspan="6" class="py-2 px-6 text-right font-medium">
+                                        Min. Base Price Adjustment (Floor ₹{{ number_format((float)$summary['min_base_price'], 2) }}):
+                                    </td>
+                                    <td class="py-2 px-4 text-right font-mono font-semibold">
+                                        + ₹{{ number_format((float)$summary['min_base_adjustment'], 2) }}
+                                    </td>
+                                </tr>
+                            @endif
+                            <tr class="bg-slate-50/50 border-t border-slate-200 text-xs text-slate-600">
+                                <td colspan="6" class="py-2.5 px-6 text-right font-semibold uppercase tracking-wider">
+                                    Subtotal (Excl. GST):
+                                </td>
+                                <td class="py-2.5 px-4 text-right font-mono font-semibold text-slate-800">
+                                    ₹{{ number_format((float)$summary['subtotal'], 2) }}
+                                </td>
+                            </tr>
+                            @if(count($summary['breakdown']) > 0)
+                                @foreach($summary['breakdown'] as $grp)
+                                    <tr class="bg-slate-50/50 text-xs text-slate-600">
+                                        <td colspan="6" class="py-2 px-6 text-right font-medium">
+                                            GST ({{ $grp['rate_label'] }}% on ₹{{ number_format((float)$grp['taxable_amount'], 2) }}):
+                                        </td>
+                                        <td class="py-2 px-4 text-right font-mono font-semibold text-slate-800">
+                                            ₹{{ number_format((float)$grp['gst_amount'], 2) }}
+                                        </td>
+                                    </tr>
+                                @endforeach
+                            @else
+                                <tr class="bg-slate-50/50 text-xs text-slate-500">
+                                    <td colspan="6" class="py-2 px-6 text-right font-medium">
+                                        Tax (GST):
+                                    </td>
+                                    <td class="py-2 px-4 text-right font-mono">
+                                        ₹0.00 (No GST)
+                                    </td>
+                                </tr>
+                            @endif
+                            @if((float)($summary['total_discount'] ?? 0) > 0)
+                                <tr class="bg-slate-50/50 text-xs text-rose-600">
+                                    <td colspan="6" class="py-2 px-6 text-right font-medium">
+                                        Total Discount:
+                                    </td>
+                                    <td class="py-2 px-4 text-right font-mono font-semibold">
+                                        - ₹{{ number_format((float)$summary['total_discount'], 2) }}
+                                    </td>
+                                </tr>
+                            @endif
                             <tr class="bg-slate-50/80 border-t-2 border-slate-200 font-bold text-base text-slate-900">
-                                <td colspan="4" class="py-4 px-6 text-right uppercase tracking-wider text-xs text-slate-600">
+                                <td colspan="6" class="py-4 px-6 text-right uppercase tracking-wider text-xs text-slate-600">
                                     Grand Total Amount:
                                 </td>
                                 <td class="py-4 px-4 text-right font-mono text-indigo-700 text-lg">
@@ -236,7 +363,7 @@
 
                 <!-- Footer Signoff -->
                 <div class="mt-8 pt-6 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between text-xs text-slate-400 gap-2">
-                    <div>Rover Rajasthan - Rajasthan Tourism & Corporate Travel Services</div>
+                    <div>{{ $firmName }} - Tour &amp; Travel Services</div>
                     <div>Computer Generated Travel Quotation</div>
                 </div>
 

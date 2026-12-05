@@ -169,9 +169,13 @@
                                     Dept: <strong class="text-slate-800">{{ $booking->department }}</strong>
                                 </div>
                             @endif
-                            @if($booking->driver_allowance)
+                            @php
+                                $tripNights = $booking->calculateTripNights();
+                                $nightBilling = $booking->calculateBilling();
+                            @endphp
+                            @if($booking->driver_allowance && $nightBilling['driverAllow'] > 0)
                                 <div class="text-emerald-700 font-semibold">
-                                    &check; Night / Driver Allowance Included
+                                    &check; Night / Driver Allowance Included{{ $tripNights > 0 ? " ({$tripNights} Night(s))" : '' }}
                                 </div>
                             @endif
                         </div>

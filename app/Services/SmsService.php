@@ -184,10 +184,11 @@ class SmsService
 
         // 5. Dispatch HTTP GET request to gateway
         try {
+            Log::info($targetUrl, ['booking_id' => $bookingId, 'quotation_id' => $quotationId]);
             $response = Http::timeout(10)->get($targetUrl);
             $httpCode = $response->status();
             $body = $response->body();
-            $isSuccess = $response->successful();
+            [$isSuccess, $gatewayError] = $this->evaluateGatewayResponse($httpCode, $body, $response->successful());
 
             $log = SmsLog::create([
                 'recipient' => $cleanPhone,
@@ -201,6 +202,20 @@ class SmsService
                 'booking_id' => $bookingId,
                 'quotation_id' => $quotationId,
             ]);
+
+            if (!$isSuccess) {
+                Log::warning("SMS dispatch failed for {$cleanPhone} [{$templateTitle}] (Log ID: {$log->id}): {$gatewayError}");
+
+                return [
+                    'success' => false,
+                    'error' => $gatewayError,
+                    'log_id' => $log->id,
+                    'message' => $finalMessage,
+                    'recipient' => $cleanPhone,
+                    'http_code' => $httpCode,
+                    'response' => $body,
+                ];
+            }
 
             Log::info("SMS dispatched successfully to {$cleanPhone} [{$templateTitle}] (Log ID: {$log->id})");
 
@@ -235,6 +250,72 @@ class SmsService
                 'message' => $finalMessage,
             ];
         }
+    }
+
+    /**
+     * Evaluate whether the SMS gateway response actually succeeded.
+     * Some gateways return HTTP 200 while reporting failure inside the response body.
+     *
+     * @return array{0: bool, 1: ?string}
+     */
+    protected function evaluateGatewayResponse(int $httpCode, string $body, bool $httpSuccessful): array
+    {
+        if (!$httpSuccessful) {
+            $summary = $this->extractReadableGatewayError($body);
+
+            return [
+                false,
+                $summary !== '' ? "SMS gateway error (HTTP {$httpCode}): {$summary}" : "SMS gateway returned HTTP {$httpCode}.",
+            ];
+        }
+
+        $trimmed = trim($body);
+        $decoded = json_decode($trimmed, true);
+        if (is_array($decoded)) {
+            $status = strtolower((string) ($decoded['status'] ?? ''));
+            if (in_array($status, ['error', 'fail', 'failed'], true) || ($decoded['success'] ?? null) === false) {
+                $msg = (string) ($decoded['error'] ?? $decoded['message'] ?? 'SMS gateway reported failure.');
+
+                return [false, $msg];
+            }
+        }
+
+        $plainText = trim(preg_replace('/\s+/', ' ', strip_tags(str_replace(['<br>', '<br/>', '<br />', '</p>'], ' ', $trimmed))) ?? '');
+
+        $errorPatterns = [
+            '/\bnot\s+sent\b/i',
+            '/\bconnection\s+refused\b/i',
+            '/\b(connection\s+timed\s+out|unable\s+to\s+connect|could\s+not\s+connect)\b/i',
+            '/\b(failed\s+to\s+send|delivery\s+failed|sending\s+failed)\b/i',
+            '/\b(invalid\s+(api\s*key|key|sender|template|mobile|number|route|username|password|credentials)|insufficient\s+(balance|credits)|unauthorized|authentication\s+failed)\b/i',
+            '/^\s*error\b/i',
+        ];
+
+        foreach ($errorPatterns as $pattern) {
+            if (preg_match($pattern, $plainText)) {
+                $summary = $this->extractReadableGatewayError($body);
+
+                return [
+                    false,
+                    $summary !== '' ? "SMS not sent: {$summary}" : 'SMS gateway failed to send the message.',
+                ];
+            }
+        }
+
+        return [true, null];
+    }
+
+    /**
+     * Extract a clean single-line error message from HTML or text gateway responses.
+     */
+    protected function extractReadableGatewayError(string $body): string
+    {
+        $withSpaces = str_replace(['<br>', '<br/>', '<br />', '</p>'], ' ', $body);
+        $plain = strip_tags($withSpaces);
+        $plain = preg_replace('/\bSMS-SHOOT-ID\/[^\s]+/i', '', $plain);
+        $plain = trim(preg_replace('/\s+/', ' ', $plain ?? '') ?? '');
+
+        return substr($plain, 0, 300);
     }
 
     /**

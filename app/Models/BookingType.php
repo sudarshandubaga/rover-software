@@ -17,6 +17,16 @@ class BookingType extends Model
         'base_price',
     ];
 
+    public function vehicleTypeRates()
+    {
+        return $this->hasMany(BookingTypeVehicleTypeRate::class);
+    }
+
+    public function vehicleRates()
+    {
+        return $this->hasMany(BookingTypeVehicleRate::class);
+    }
+
     public function bookings()
     {
         return $this->hasMany(Booking::class);

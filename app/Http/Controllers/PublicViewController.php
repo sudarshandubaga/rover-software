@@ -15,10 +15,10 @@ class PublicViewController extends Controller
     public function showQuotation(string $token)
     {
         $quotation = Quotation::where('public_token', $token)
-            ->with(['lead', 'branch', 'user'])
+            ->with(['lead', 'bookingType', 'vehicles.vehicle', 'branch', 'user'])
             ->firstOrFail();
 
-        $firm = Firm::first();
+        $firm = Firm::primary();
 
         return view('public.quotation', [
             'quotation' => $quotation,
@@ -37,6 +37,7 @@ class PublicViewController extends Controller
             ->with([
                 'client',
                 'bookingType',
+                'vehicles.vehicle',
                 'vehicle',
                 'driver.firm',
                 'firm',
@@ -46,7 +47,7 @@ class PublicViewController extends Controller
             ])
             ->firstOrFail();
 
-        $firm = $booking->firm ?: Firm::first();
+        $firm = $booking->firm ?: Firm::primary();
 
         return view('public.booking', [
             'booking' => $booking,
@@ -65,12 +66,12 @@ class PublicViewController extends Controller
     public function apiQuotation(string $token)
     {
         $quotation = Quotation::where('public_token', $token)
-            ->with(['lead', 'branch:id,name,city,phone,email', 'user:id,name'])
+            ->with(['lead', 'bookingType', 'vehicles.vehicle', 'branch:id,name,city,phone,email', 'user:id,name'])
             ->firstOrFail();
 
         return response()->json([
             'quotation' => $quotation,
-            'firm' => Firm::first(),
+            'firm' => Firm::primary(),
         ]);
     }
 
@@ -83,6 +84,7 @@ class PublicViewController extends Controller
             ->with([
                 'client:id,name,phone,email,company_name',
                 'bookingType:id,name',
+                'vehicles.vehicle:id,model,brand,vehicle_number',
                 'vehicle:id,model,registration_number,seating_capacity',
                 'driver:id,name,phone,license_number',
                 'firm:id,name,phone,email,address,gst_number',
@@ -93,7 +95,7 @@ class PublicViewController extends Controller
 
         return response()->json([
             'booking' => $booking,
-            'firm' => $booking->firm ?: Firm::first(),
+            'firm' => $booking->firm ?: Firm::primary(),
         ]);
     }
 }

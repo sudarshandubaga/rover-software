@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
-import { Calendar, Search, Building, Car, MapPin, Printer, Clipboard, FileSpreadsheet } from 'lucide-react';
+import { Calendar, Search, Building, MapPin, Printer, Clipboard } from 'lucide-react';
+import { calculateBookingBilling } from '../utils/billing';
 
 export default function MonthlyHiringReport() {
     const [selectedMonth, setSelectedMonth] = useState(
@@ -8,11 +9,34 @@ export default function MonthlyHiringReport() {
     );
     const [searchDept, setSearchDept] = useState('');
     const [bookings, setBookings] = useState([]);
+    const [firm, setFirm] = useState(null);
     const [loading, setLoading] = useState(false);
 
     useEffect(() => {
         fetchMonthlyBookings();
     }, [selectedMonth]);
+
+    useEffect(() => {
+        fetchFirm();
+        const handleFirmUpdated = (event) => {
+            if (event?.detail && event.detail.name) {
+                setFirm(event.detail);
+            } else {
+                fetchFirm();
+            }
+        };
+        window.addEventListener('firm-updated', handleFirmUpdated);
+        return () => window.removeEventListener('firm-updated', handleFirmUpdated);
+    }, []);
+
+    const fetchFirm = async () => {
+        try {
+            const res = await axios.get('/api/settings/firm');
+            setFirm(res.data && res.data.name ? res.data : null);
+        } catch (err) {
+            console.error(err);
+        }
+    };
 
     const fetchMonthlyBookings = async () => {
         setLoading(true);
@@ -27,54 +51,8 @@ export default function MonthlyHiringReport() {
         setLoading(false);
     };
 
-    // Calculate billing values for a booking
-    const calculateBookingBill = (b) => {
-        const bType = b.booking_type || {};
-        const ratePerKm = Number(bType.rate_per_km || 0);
-        const minKmPerDay = Number(bType.min_km_per_day || 0);
-        const nightCharge = Number(bType.night_charge || 0);
-        const basePrice = Number(bType.base_price || 0);
-
-        // Days calculation
-        const start = new Date(b.from_date_time);
-        const end = new Date(b.to_date_time);
-        const diffHrs = Math.max(1, (end - start) / (1000 * 60 * 60));
-        const days = Math.max(1, Math.ceil(diffHrs / 24));
-
-        // Travel Distance
-        const startKm = Number(b.start_km || 0);
-        const endKm = Number(b.end_km || 0);
-        const distance = Math.max(0, endKm - startKm);
-
-        // Billing
-        const basePackageCost = basePrice * days;
-        const packageKm = minKmPerDay * days;
-        const extraKm = Math.max(0, distance - packageKm);
-        const extraKmCost = extraKm * ratePerKm;
-
-        const driverAllow = b.driver_allowance ? (nightCharge * days) : 0;
-        
-        const toll = Number(b.toll_charge || 0);
-        
-        const parking = (b.parking_charges || []).reduce((sum, item) => sum + Number(item.amount || 0), 0);
-        const border = (b.border_taxes || []).reduce((sum, item) => sum + Number(item.amount || 0), 0);
-
-        const subtotal = basePackageCost + extraKmCost + driverAllow + toll + parking + border;
-        const tax = subtotal * 0.05; // 5% GST total
-        const grandTotal = subtotal + tax;
-
-        const paid = (b.receipts || []).reduce((sum, r) => sum + Number(r.amount || 0), 0);
-        const balance = grandTotal - paid;
-
-        return {
-            days,
-            distance,
-            subtotal,
-            grandTotal,
-            paid,
-            balance
-        };
-    };
+    // Calculate billing values for a booking via shared helper
+    const calculateBookingBill = (b) => calculateBookingBilling(b);
 
     // Group bookings by Department / Corporate Company
     const getGroupedBookings = () => {
@@ -163,9 +141,22 @@ export default function MonthlyHiringReport() {
                 </div>
             ) : (
                 <div className="space-y-8 print-area">
-                    {/* Document Header */}
-                    <div className="flex items-center justify-between border-b-2 border-slate-800 pb-5">
-                        <img src="/images/logo.webp" alt="Rover Rajasthan" className="h-16 object-contain" />
+                    {/* Document Header (Dynamic from Firm Setting) */}
+                    <div className="flex items-start justify-between gap-4 border-b-2 border-slate-800 pb-5">
+                        <div>
+                            <img
+                                src={firm?.logo || '/images/logo.webp'}
+                                alt={firm?.name || 'Rover Rajasthan'}
+                                className="h-14 object-contain mb-2"
+                            />
+                            <h2 className="text-base font-extrabold text-slate-800">{firm?.name || 'Rover Rajasthan'}</h2>
+                            {firm?.address && <p className="text-xs text-slate-500 whitespace-pre-line">{firm.address}</p>}
+                            <div className="flex flex-wrap gap-3 text-[11px] text-slate-600 mt-1">
+                                {firm?.phone && <span>Phone: {firm.phone}</span>}
+                                {firm?.email && <span>Email: {firm.email}</span>}
+                                {firm?.gst_number && <span className="font-mono">GSTIN: {firm.gst_number}</span>}
+                            </div>
+                        </div>
                         <div className="text-right">
                             <h1 className="text-2xl font-black text-indigo-900 tracking-tight">MONTHLY HIRING REPORT</h1>
                             <p className="text-slate-500 mt-1 font-medium">
@@ -247,7 +238,7 @@ export default function MonthlyHiringReport() {
                                             <th className="p-3 text-center">Days</th>
                                             <th className="p-3 text-right">Toll/Park/Border (₹)</th>
                                             <th className="p-3 text-right">Net Subtotal (₹)</th>
-                                            <th className="p-3 text-right font-bold text-slate-800">Grand Total (5% GST)</th>
+                                            <th className="p-3 text-right font-bold text-slate-800">Grand Total (Incl. GST)</th>
                                         </tr>
                                     </thead>
                                     <tbody className="divide-y divide-slate-100">
@@ -275,7 +266,12 @@ export default function MonthlyHiringReport() {
                                                         {b.bill.distance} KM
                                                     </td>
                                                     <td className="p-3 text-center text-slate-500">
-                                                        {b.bill.days} Day(s)
+                                                        <div>{b.bill.days} Day(s)</div>
+                                                        {b.bill.driverAllow > 0 && (
+                                                            <div className="text-[9px] text-indigo-600 font-semibold">
+                                                                Night: ₹{b.bill.driverAllow.toFixed(0)} ({b.bill.nights}N)
+                                                            </div>
+                                                        )}
                                                     </td>
                                                     <td className="p-3 text-right font-mono text-slate-500">
                                                         Toll: {toll.toFixed(0)} | Other: {otherTaxes.toFixed(0)}

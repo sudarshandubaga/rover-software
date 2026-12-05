@@ -2,11 +2,51 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Firm;
 use App\Models\Setting;
 use Illuminate\Http\Request;
 
 class SettingsController extends Controller
 {
+    /**
+     * Return the primary firm configured in Firm Settings.
+     */
+    public function getFirmSettings()
+    {
+        $firm = Firm::primary();
+
+        return response()->json($firm ?? (object) []);
+    }
+
+    /**
+     * Update (or create) the primary firm configured in Firm Settings.
+     */
+    public function updateFirmSettings(Request $request)
+    {
+        $validated = $request->validate(array_merge(
+            ['id' => 'nullable|integer|exists:firms,id'],
+            Firm::validationRules()
+        ));
+
+        $firmData = collect($validated)->except('id')->all();
+        $firm = !empty($validated['id'])
+            ? Firm::find($validated['id'])
+            : Firm::primary();
+
+        if ($firm) {
+            $firm->update($firmData);
+        } else {
+            $firm = Firm::create($firmData);
+        }
+
+        Setting::updateOrCreate(
+            ['key' => 'primary_firm_id'],
+            ['value' => (string) $firm->id]
+        );
+
+        return response()->json($firm);
+    }
+
     /**
      * Return the SMS gateway settings (with defaults).
      */

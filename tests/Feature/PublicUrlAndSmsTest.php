@@ -285,4 +285,76 @@ class PublicUrlAndSmsTest extends TestCase
         $this->assertStringContainsString('has been completed', $log->message);
         $this->assertStringContainsString('/b/' . $booking->public_token, $log->message);
     }
+
+    public function test_quotation_sms_marks_failed_when_gateway_returns_error_body_with_200(): void
+    {
+        \Illuminate\Support\Facades\Http::swap(new \Illuminate\Http\Client\Factory());
+        Http::fake([
+            '*' => Http::response(
+                "<p>Connection refused (111)<br>\nThe SMS message was NOT sent!</p>\nSMS-SHOOT-ID/rover_rajasthan6b13b24cc0620",
+                200
+            ),
+        ]);
+
+        $quotation = Quotation::create([
+            'user_id' => $this->superAdmin->id,
+            'branch_id' => $this->branch->id,
+            'lead_id' => $this->lead->id,
+            'quotation_number' => 'QT-FAIL-01',
+            'date' => '2026-12-05',
+            'total_amount' => 5000,
+            'details' => [
+                ['description' => 'Sedan Rental', 'qty' => 1, 'rate' => 5000, 'amount' => 5000],
+            ],
+            'status' => 'Draft',
+        ]);
+
+        $res = $this->actingAs($this->superAdmin, 'sanctum')->postJson("/api/quotations/{$quotation->id}/send-sms");
+        $res->assertStatus(200)
+            ->assertJsonPath('success', false);
+        $this->assertStringContainsString('Connection refused (111)', $res->json('error'));
+        $this->assertStringContainsString('NOT sent', $res->json('error'));
+
+        $log = SmsLog::findOrFail($res->json('log_id'));
+        $this->assertEquals('failed', $log->status);
+        $this->assertEquals(200, $log->http_code);
+    }
+
+    public function test_quotation_sms_marks_failed_on_http_error_and_succeeds_on_shoot_id(): void
+    {
+        $quotation = Quotation::create([
+            'user_id' => $this->superAdmin->id,
+            'branch_id' => $this->branch->id,
+            'lead_id' => $this->lead->id,
+            'quotation_number' => 'QT-HTTP-02',
+            'date' => '2026-12-05',
+            'total_amount' => 5000,
+            'details' => [
+                ['description' => 'Sedan Rental', 'qty' => 1, 'rate' => 5000, 'amount' => 5000],
+            ],
+            'status' => 'Draft',
+        ]);
+
+        // HTTP 500 failure
+        \Illuminate\Support\Facades\Http::swap(new \Illuminate\Http\Client\Factory());
+        Http::fake([
+            '*' => Http::response('Gateway Unavailable', 500),
+        ]);
+
+        $failRes = $this->actingAs($this->superAdmin, 'sanctum')->postJson("/api/quotations/{$quotation->id}/send-sms");
+        $failRes->assertStatus(200)
+            ->assertJsonPath('success', false);
+        $this->assertEquals('failed', SmsLog::findOrFail($failRes->json('log_id'))->status);
+
+        // Valid SMS-SHOOT-ID response
+        \Illuminate\Support\Facades\Http::swap(new \Illuminate\Http\Client\Factory());
+        Http::fake([
+            '*' => Http::response('SMS-SHOOT-ID/rover_rajasthan6ac1d12c16d09', 200),
+        ]);
+
+        $okRes = $this->actingAs($this->superAdmin, 'sanctum')->postJson("/api/quotations/{$quotation->id}/send-sms");
+        $okRes->assertStatus(200)
+            ->assertJsonPath('success', true);
+        $this->assertEquals('sent', SmsLog::findOrFail($okRes->json('log_id'))->status);
+    }
 }

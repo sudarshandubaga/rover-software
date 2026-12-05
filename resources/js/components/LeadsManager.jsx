@@ -12,7 +12,10 @@ export default function LeadsManager({ currentUser = null, onSendToQuotation, on
     const [selectedLead, setSelectedLead] = useState(null);
     const [search, setSearch] = useState('');
     const [statusFilter, setStatusFilter] = useState('All');
+    const [sourceFilter, setSourceFilter] = useState('All');
     const [branchFilter, setBranchFilter] = useState('All');
+    const [syncingEnquiries, setSyncingEnquiries] = useState(false);
+    const [syncNotice, setSyncNotice] = useState(null);
 
     // Modal states
     const [leadModalOpen, setLeadModalOpen] = useState(false);
@@ -61,6 +64,35 @@ export default function LeadsManager({ currentUser = null, onSendToQuotation, on
             console.error(err);
         }
         setLoading(false);
+    };
+
+    const handleSyncEnquiries = async () => {
+        setSyncingEnquiries(true);
+        setSyncNotice(null);
+        try {
+            const res = await axios.post('/api/leads/sync-enquiries');
+            if (Array.isArray(res.data?.leads)) {
+                setLeads(res.data.leads);
+                if (selectedLead) {
+                    const updated = res.data.leads.find(l => l.id === selectedLead.id);
+                    if (updated) setSelectedLead(updated);
+                }
+            }
+            if (res.data?.error) {
+                setSyncNotice({ type: 'error', text: `Enquiry DB sync failed: ${res.data.error}` });
+            } else {
+                const count = Number(res.data?.synced || 0);
+                setSyncNotice({
+                    type: 'success',
+                    text: count > 0 ? `Synced ${count} new enquir${count === 1 ? 'y' : 'ies'} from booking_enquiries.` : 'Enquiries are up to date.',
+                });
+            }
+        } catch (err) {
+            setSyncNotice({ type: 'error', text: 'Failed to sync enquiries from secondary DB.' });
+        } finally {
+            setSyncingEnquiries(false);
+            setTimeout(() => setSyncNotice(null), 5000);
+        }
     };
 
     // ==========================================
@@ -162,14 +194,16 @@ export default function LeadsManager({ currentUser = null, onSendToQuotation, on
 
     // Filter leads
     const filteredLeads = leads.filter(lead => {
-        const matchesSearch = lead.client_name.toLowerCase().includes(search.toLowerCase()) ||
-            lead.phone.includes(search) ||
+        const matchesSearch = (lead.client_name || '').toLowerCase().includes(search.toLowerCase()) ||
+            (lead.phone || '').includes(search) ||
             (lead.requirements && lead.requirements.toLowerCase().includes(search.toLowerCase()));
 
         const matchesStatus = statusFilter === 'All' || lead.status === statusFilter;
+        const matchesSource = sourceFilter === 'All'
+            || (sourceFilter === 'Enquiries' ? Boolean(lead.external_enquiry_id || lead.source === 'Website Enquiry') : lead.source === sourceFilter);
         const matchesBranch = branchFilter === 'All' || (lead.branch_id && String(lead.branch_id) === String(branchFilter));
 
-        return matchesSearch && matchesStatus && matchesBranch;
+        return matchesSearch && matchesStatus && matchesSource && matchesBranch;
     });
 
     return (
@@ -193,16 +227,37 @@ export default function LeadsManager({ currentUser = null, onSendToQuotation, on
                 {/* Leads Column */}
                 <div className="lg:col-span-1 bg-white rounded-xl border border-slate-200 shadow-sm flex flex-col h-[calc(100vh-14rem)] min-h-[500px]">
                     <div className="p-4 border-b border-slate-100 space-y-3">
-                        <div className="flex items-center justify-between">
+                        <div className="flex items-center justify-between gap-2">
                             <h3 className="font-bold text-slate-800 text-lg">Travel Leads Pipeline</h3>
-                            <button
-                                onClick={() => handleOpenLeadModal()}
-                                className="bg-indigo-600 hover:bg-indigo-700 text-white p-1.5 rounded-lg transition-colors cursor-pointer"
-                                title="Add Lead"
-                            >
-                                <Plus size={16} />
-                            </button>
+                            <div className="flex items-center gap-1.5">
+                                <button
+                                    type="button"
+                                    onClick={handleSyncEnquiries}
+                                    disabled={syncingEnquiries}
+                                    className="bg-slate-100 hover:bg-slate-200 text-slate-700 px-2 py-1.5 rounded-lg transition-colors cursor-pointer text-[11px] font-semibold flex items-center gap-1 disabled:opacity-50"
+                                    title="Sync Enquiries from Secondary DB"
+                                >
+                                    <RefreshCw size={13} className={syncingEnquiries ? 'animate-spin text-indigo-600' : ''} />
+                                    Sync
+                                </button>
+                                <button
+                                    onClick={() => handleOpenLeadModal()}
+                                    className="bg-indigo-600 hover:bg-indigo-700 text-white p-1.5 rounded-lg transition-colors cursor-pointer"
+                                    title="Add Lead"
+                                >
+                                    <Plus size={16} />
+                                </button>
+                            </div>
                         </div>
+
+                        {syncNotice && (
+                            <div className={`text-[11px] px-2.5 py-1.5 rounded-lg border font-medium ${syncNotice.type === 'error'
+                                    ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                    : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                }`}>
+                                {syncNotice.text}
+                            </div>
+                        )}
 
                         <div className="flex flex-col gap-2">
                             <div className="bg-slate-50 border border-slate-200 px-3 py-1.5 rounded-lg flex items-center gap-2">
@@ -229,6 +284,20 @@ export default function LeadsManager({ currentUser = null, onSendToQuotation, on
                                         ))}
                                     </select>
                                 )}
+
+                                <select
+                                    value={sourceFilter}
+                                    onChange={(e) => setSourceFilter(e.target.value)}
+                                    className="bg-slate-50 border border-slate-200 text-xs px-2 py-1.5 rounded-lg outline-none text-slate-600 focus:border-indigo-600 flex-1"
+                                >
+                                    <option value="All">All Sources</option>
+                                    <option value="Enquiries">Booking Enquiries</option>
+                                    <option value="Website">Website Form</option>
+                                    <option value="Referral">Referral</option>
+                                    <option value="Cold Call">Cold Call</option>
+                                    <option value="Google Ads">Google Ads</option>
+                                    <option value="WhatsApp">WhatsApp</option>
+                                </select>
 
                                 <select
                                     value={statusFilter}
@@ -265,9 +334,14 @@ export default function LeadsManager({ currentUser = null, onSendToQuotation, on
                                             <div className="font-semibold text-sm text-slate-800 truncate">{lead.client_name}</div>
                                             <div className="text-xs text-slate-400 font-mono">{lead.phone}</div>
                                             
-                                            {/* Creator Manager & Branch Info */}
-                                            {(lead.user || lead.branch) && (
+                                            {/* Creator Manager & Branch & Enquiry Info */}
+                                            {(lead.external_enquiry_id || lead.source === 'Website Enquiry' || lead.user || lead.branch) && (
                                                 <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                                                    {(lead.external_enquiry_id || lead.source === 'Website Enquiry') && (
+                                                        <span className="text-[9px] font-bold bg-teal-50 text-teal-700 px-1.5 py-0.2 rounded border border-teal-200 font-mono">
+                                                            {lead.external_enquiry_id ? `Enquiry #${lead.external_enquiry_id}` : 'Website Enquiry'}
+                                                        </span>
+                                                    )}
                                                     {lead.branch && (
                                                         <span className="text-[9px] font-bold bg-indigo-50 text-indigo-700 px-1.5 py-0.2 rounded border border-indigo-200 font-mono">
                                                             {lead.branch.code}
@@ -341,7 +415,17 @@ export default function LeadsManager({ currentUser = null, onSendToQuotation, on
                                     <span className="flex items-center gap-1"><Phone size={13} /> {selectedLead.phone}</span>
                                     {selectedLead.email && <span className="flex items-center gap-1"><Mail size={13} /> {selectedLead.email}</span>}
                                     <span className="bg-slate-200 text-slate-700 px-1.5 py-0.5 rounded text-[10px]">Source: {selectedLead.source}</span>
+                                    {selectedLead.external_enquiry_id && (
+                                        <span className="bg-teal-50 text-teal-700 border border-teal-200 px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold">
+                                            Enquiry #{selectedLead.external_enquiry_id}
+                                        </span>
+                                    )}
                                 </div>
+                                {selectedLead.requirements && (
+                                    <div className="mt-2 text-xs text-slate-600 bg-white border border-slate-200/80 rounded-lg px-2.5 py-1.5">
+                                        {selectedLead.requirements}
+                                    </div>
+                                )}
                             </div>
 
                             <div className="flex gap-2">
@@ -488,6 +572,7 @@ export default function LeadsManager({ currentUser = null, onSendToQuotation, on
                                         className="w-full bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-sm focus:bg-white focus:border-indigo-600 outline-none"
                                     >
                                         <option value="Website">Website Form</option>
+                                        <option value="Website Enquiry">Website Enquiry</option>
                                         <option value="Referral">Client Referral</option>
                                         <option value="Cold Call">Cold Call</option>
                                         <option value="Google Ads">Google Ads</option>

@@ -23,6 +23,8 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::put('/profile/password', [AuthController::class, 'changePassword']);
 
     // Settings
+    Route::get('/settings/firm', [SettingsController::class, 'getFirmSettings']);
+    Route::put('/settings/firm', [SettingsController::class, 'updateFirmSettings']);
     Route::get('/settings/sms', [SettingsController::class, 'getSmsSettings']);
     Route::put('/settings/sms', [SettingsController::class, 'updateSmsSettings']);
     Route::get('/settings/sms-templates', [SettingsController::class, 'getSmsTemplates']);
@@ -68,6 +70,7 @@ Route::middleware('auth:sanctum')->group(function () {
 
     // Leads CRUD
     Route::get('/leads', [TourApiController::class, 'getLeads']);
+    Route::post('/leads/sync-enquiries', [TourApiController::class, 'syncBookingEnquiries']);
     Route::post('/leads', [TourApiController::class, 'storeLead']);
     Route::put('/leads/{lead}', [TourApiController::class, 'updateLead']);
     Route::delete('/leads/{lead}', [TourApiController::class, 'destroyLead']);
@@ -94,6 +97,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/bookings', [TourApiController::class, 'getBookings']);
     Route::post('/bookings', [TourApiController::class, 'storeBooking']);
     Route::put('/bookings/{booking}', [TourApiController::class, 'updateBooking']);
+    Route::patch('/bookings/{booking}/gst', [TourApiController::class, 'updateBookingGst']);
     Route::delete('/bookings/{booking}', [TourApiController::class, 'destroyBooking']);
     Route::put('/bookings/{booking}/allocate', [TourApiController::class, 'allocateDriver']);
     Route::post('/bookings/{booking}/send-sms', [TourApiController::class, 'sendBookingSms']);
