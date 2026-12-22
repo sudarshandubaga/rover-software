@@ -56,6 +56,12 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::put('/vehicles/{vehicle}', [TourApiController::class, 'updateVehicle']);
     Route::delete('/vehicles/{vehicle}', [TourApiController::class, 'destroyVehicle']);
 
+    // Vehicle Types CRUD
+    Route::get('/vehicle-types', [TourApiController::class, 'getVehicleTypes']);
+    Route::post('/vehicle-types', [TourApiController::class, 'storeVehicleType']);
+    Route::put('/vehicle-types/{vehicleType}', [TourApiController::class, 'updateVehicleType']);
+    Route::delete('/vehicle-types/{vehicleType}', [TourApiController::class, 'destroyVehicleType']);
+
     // Events CRUD
     Route::get('/events', [TourApiController::class, 'getEvents']);
     Route::post('/events', [TourApiController::class, 'storeEvent']);

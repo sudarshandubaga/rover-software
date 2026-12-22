@@ -2,11 +2,10 @@ import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import { Plus, Edit2, Trash2, Tag, DollarSign, Search, X, Check } from 'lucide-react';
 
-const DEFAULT_VEHICLE_TYPES = ['SUV', 'Sedan', 'Hatchback', 'Bus'];
-
 export default function BookingTypeCrud() {
     const [bookingTypes, setBookingTypes] = useState([]);
     const [vehicles, setVehicles] = useState([]);
+    const [vehicleTypes, setVehicleTypes] = useState([]);
     const [search, setSearch] = useState('');
     const [modalOpen, setModalOpen] = useState(false);
     const [customTypeInput, setCustomTypeInput] = useState('');
@@ -24,7 +23,17 @@ export default function BookingTypeCrud() {
     useEffect(() => {
         fetchBookingTypes();
         fetchVehicles();
+        fetchVehicleTypes();
     }, []);
+
+    const fetchVehicleTypes = async () => {
+        try {
+            const res = await axios.get('/api/vehicle-types');
+            setVehicleTypes(res.data || []);
+        } catch (err) {
+            console.error(err);
+        }
+    };
 
     const fetchBookingTypes = async () => {
         setLoading(true);
@@ -48,7 +57,7 @@ export default function BookingTypeCrud() {
 
     const allVehicleTypes = Array.from(
         new Set([
-            ...DEFAULT_VEHICLE_TYPES,
+            ...vehicleTypes.map((vt) => String(vt.name || '').trim()).filter(Boolean),
             ...vehicles.map((v) => String(v.type || '').trim()).filter(Boolean),
             ...Object.keys(formData.vehicle_type_rates || {}),
         ])

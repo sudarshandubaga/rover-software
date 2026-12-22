@@ -4,6 +4,7 @@ import { Plus, Edit2, Trash2, Car, Settings, Search, X, CheckCircle, AlertCircle
 
 export default function VehicleCrud() {
     const [vehicles, setVehicles] = useState([]);
+    const [vehicleTypes, setVehicleTypes] = useState([]);
     const [search, setSearch] = useState('');
     const [modalOpen, setModalOpen] = useState(false);
     const [formData, setFormData] = useState({
@@ -11,7 +12,7 @@ export default function VehicleCrud() {
         vehicle_number: '',
         model: '',
         brand: '',
-        type: 'SUV',
+        type: '',
         capacity: '',
         status: 'active',
         rc_expiry: '',
@@ -22,7 +23,17 @@ export default function VehicleCrud() {
 
     useEffect(() => {
         fetchVehicles();
+        fetchVehicleTypes();
     }, []);
+
+    const fetchVehicleTypes = async () => {
+        try {
+            const res = await axios.get('/api/vehicle-types');
+            setVehicleTypes(res.data || []);
+        } catch (err) {
+            console.error(err);
+        }
+    };
 
     const fetchVehicles = async () => {
         setLoading(true);
@@ -39,13 +50,14 @@ export default function VehicleCrud() {
         if (vehicle) {
             setFormData(vehicle);
         } else {
+            const defaultVt = vehicleTypes[0] || null;
             setFormData({
                 id: '',
                 vehicle_number: '',
                 model: '',
                 brand: '',
-                type: 'SUV',
-                capacity: '7',
+                type: defaultVt ? defaultVt.name : '',
+                capacity: defaultVt?.default_capacity ? String(defaultVt.default_capacity) : '7',
                 status: 'active',
                 rc_expiry: '',
                 insurance_expiry: '',
@@ -267,14 +279,21 @@ export default function VehicleCrud() {
                                     <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5">Vehicle Type *</label>
                                     <select
                                         name="type"
+                                        required
                                         value={formData.type}
                                         onChange={handleInputChange}
                                         className="w-full bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-sm focus:bg-white focus:border-indigo-600 outline-none"
                                     >
-                                        <option value="SUV">SUV (Innova, Ertiga etc)</option>
-                                        <option value="Sedan">Sedan (Dzire, Etios etc)</option>
-                                        <option value="Hatchback">Hatchback (WagonR, Swift etc)</option>
-                                        <option value="Bus">Luxury Coach / Bus / Traveller</option>
+                                        <option value="">-- Select Vehicle Type --</option>
+                                        {vehicleTypes.map((vt) => (
+                                            <option key={vt.id} value={vt.name}>
+                                                {vt.name}{vt.description ? ` (${vt.description})` : ''}
+                                            </option>
+                                        ))}
+                                        {formData.type &&
+                                            !vehicleTypes.some((vt) => vt.name.toLowerCase() === String(formData.type).toLowerCase()) && (
+                                                <option value={formData.type}>{formData.type}</option>
+                                            )}
                                     </select>
                                 </div>
                             </div>

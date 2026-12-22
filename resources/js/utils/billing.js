@@ -30,7 +30,7 @@ export function resolveVehicleRatesForBookingType(bookingType, vehicleType = nul
 }
 
 export function createVehicleRow({
-    vehicleType = 'SUV',
+    vehicleType = '',
     vehicle = null,
     bookingType = null,
     fromDateTime = '',
@@ -38,7 +38,7 @@ export function createVehicleRow({
     quantity = 1,
     useSameSchedule = true,
 } = {}) {
-    const resolvedType = vehicleType || vehicle?.type || 'SUV';
+    const resolvedType = vehicleType || vehicle?.type || '';
     const rates = resolveVehicleRatesForBookingType(bookingType, resolvedType, vehicle?.id);
     const nights = calculateTripNights(fromDateTime, toDateTime);
     const label = vehicle

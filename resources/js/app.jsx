@@ -5,7 +5,7 @@ import {
     LayoutDashboard, Tag, Building, Users, Car, Calendar,
     Compass, MessageSquare, ClipboardList, PhoneCall, TrendingUp,
     IndianRupee, Loader2, Menu, X, CheckCircle, Clock, AlertTriangle, ArrowUpRight,
-    FileText, Building2, Bell, ShieldCheck, MapPin, UserCheck
+    FileText, Building2, Bell, ShieldCheck, MapPin, UserCheck, Layers
 } from 'lucide-react';
 
 // Import our CRUD and Pipeline components
@@ -24,6 +24,8 @@ import LoginScreen from './components/LoginScreen';
 import ProfileMenu from './components/ProfileMenu';
 import UserManager from './components/UserManager';
 import BranchManager from './components/BranchManager';
+import VehicleTypeCrud from './components/VehicleTypeCrud';
+import BookingCalendar from './components/BookingCalendar';
 
 function App() {
     const [activeTab, setActiveTab] = useState('dashboard');
@@ -144,10 +146,12 @@ function App() {
         ] : []),
         { id: 'leads', label: 'Leads & Follow-ups', icon: PhoneCall },
         { id: 'bookings', label: 'Booking Desk', icon: Compass },
+        { id: 'booking-calendar', label: 'Booking Calendar', icon: Calendar },
         { id: 'quotations', label: 'Quotations', icon: FileText },
         { id: 'clients', label: 'Clients & Corporates', icon: Users },
         { id: 'drivers', label: 'Drivers Database', icon: Users },
         { id: 'vehicles', label: 'Fleet (Vehicles)', icon: Car },
+        { id: 'vehicle-types', label: 'Vehicle Types', icon: Layers },
         { id: 'events', label: 'Events', icon: Calendar },
         { id: 'departments', label: 'Departments', icon: Building2 },
         { id: 'monthly-report', label: 'Monthly Dept. Hiring', icon: ClipboardList },
@@ -219,6 +223,8 @@ function App() {
                 return <BranchManager currentUser={user} />;
             case 'bookings':
                 return <BookingsManager currentUser={user} prefillLead={prefillLead} prefillQuotation={prefillQuotation} onConsumePrefill={consumePrefill} />;
+            case 'booking-calendar':
+                return <BookingCalendar onOpenBookingDesk={() => setActiveTab('bookings')} />;
             case 'leads':
                 return <LeadsManager currentUser={user} onSendToQuotation={handleSendToQuotation} onSendToBooking={handleSendToBooking} />;
             case 'quotations':
@@ -237,6 +243,8 @@ function App() {
                 return <DriverCrud currentUser={user} />;
             case 'vehicles':
                 return <VehicleCrud currentUser={user} />;
+            case 'vehicle-types':
+                return <VehicleTypeCrud />;
             case 'events':
                 return <EventCrud currentUser={user} />;
             default:

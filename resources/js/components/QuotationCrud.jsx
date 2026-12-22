@@ -21,12 +21,12 @@ import LineItemsEditor from './LineItemsEditor';
 const createEmptyItem = (hasGst = true, gstPercent = 5, description = '') =>
     createEmptyLineItem(hasGst, gstPercent, description);
 
-const createDefaultQuotationForm = (leadId = '', bookingTypes = []) => {
+const createDefaultQuotationForm = (leadId = '', bookingTypes = [], vehicleTypes = []) => {
     const nowIso = toLocalDateTimeInputValue(new Date());
     const tomorrowIso = toLocalDateTimeInputValue(new Date(Date.now() + 24 * 3600 * 1000));
     const initialNights = calculateTripNights(nowIso, tomorrowIso);
     const defaultBt = bookingTypes[0] || null;
-    const defaultVehicleType = defaultBt?.vehicle_type_rates?.[0]?.vehicle_type || 'SUV';
+    const defaultVehicleType = defaultBt?.vehicle_type_rates?.[0]?.vehicle_type || vehicleTypes[0]?.name || '';
     const baseState = {
         id: '',
         lead_id: leadId,
@@ -90,6 +90,7 @@ export default function QuotationCrud({ currentUser = null, prefillLead = null, 
     const [leads, setLeads] = useState([]);
     const [bookingTypes, setBookingTypes] = useState([]);
     const [fleetVehicles, setFleetVehicles] = useState([]);
+    const [vehicleTypes, setVehicleTypes] = useState([]);
     const [firm, setFirm] = useState(null);
     const [search, setSearch] = useState('');
     const [modalOpen, setModalOpen] = useState(false);
@@ -105,6 +106,7 @@ export default function QuotationCrud({ currentUser = null, prefillLead = null, 
         fetchLeads();
         fetchBookingTypes();
         fetchFleetVehicles();
+        fetchVehicleTypes();
         fetchFirm();
 
         const handleFirmUpdated = (event) => {
@@ -135,7 +137,7 @@ export default function QuotationCrud({ currentUser = null, prefillLead = null, 
         }
         const firstBt = bookingTypes[0];
         const nights = calculateTripNights(formData.from_date_time, formData.to_date_time);
-        const defaultVehicleType = firstBt.vehicle_type_rates?.[0]?.vehicle_type || 'SUV';
+        const defaultVehicleType = firstBt.vehicle_type_rates?.[0]?.vehicle_type || vehicleTypes[0]?.name || '';
         const defaultVehicles =
             formData.vehicles && formData.vehicles.length > 0
                 ? formData.vehicles
@@ -211,6 +213,15 @@ export default function QuotationCrud({ currentUser = null, prefillLead = null, 
         try {
             const res = await axios.get('/api/vehicles');
             setFleetVehicles(res.data || []);
+        } catch (err) {
+            console.error(err);
+        }
+    };
+
+    const fetchVehicleTypes = async () => {
+        try {
+            const res = await axios.get('/api/vehicle-types');
+            setVehicleTypes(res.data || []);
         } catch (err) {
             console.error(err);
         }
@@ -351,8 +362,9 @@ export default function QuotationCrud({ currentUser = null, prefillLead = null, 
 
     const handleAddQuoteVehicle = () => {
         const bt = bookingTypes.find((t) => String(t.id) === String(formData.booking_type_id)) || null;
+        const defaultType = bt?.vehicle_type_rates?.[0]?.vehicle_type || vehicleTypes[0]?.name || '';
         const newRow = createVehicleRow({
-            vehicleType: 'SUV',
+            vehicleType: defaultType,
             bookingType: bt,
             fromDateTime: formData.from_date_time,
             toDateTime: formData.to_date_time,
@@ -1348,6 +1360,7 @@ export default function QuotationCrud({ currentUser = null, prefillLead = null, 
                             <FleetVehiclesSelector
                                 vehicles={formData.vehicles || []}
                                 fleetOptions={fleetVehicles}
+                                vehicleTypes={vehicleTypes}
                                 bookingType={bookingTypes.find((t) => String(t.id) === String(formData.booking_type_id)) || null}
                                 isBooking={false}
                                 tripFromDateTime={formData.from_date_time}

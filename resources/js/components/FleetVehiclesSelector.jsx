@@ -2,11 +2,10 @@ import React from 'react';
 import { Car, Plus, Trash2 } from 'lucide-react';
 import { calculateTripDays, calculateTripNights, resolveVehicleRatesForBookingType } from '../utils/billing';
 
-const DEFAULT_VEHICLE_TYPES = ['SUV', 'Sedan', 'Hatchback', 'Bus'];
-
 export default function FleetVehiclesSelector({
     vehicles = [],
     bookingType = null,
+    vehicleTypes: masterVehicleTypes = [],
     fleetOptions = [],
     drivers = [],
     isBooking = false,
@@ -19,7 +18,7 @@ export default function FleetVehiclesSelector({
     const typeRates = Array.isArray(bookingType?.vehicle_type_rates) ? bookingType.vehicle_type_rates : [];
     const vehicleTypes = Array.from(
         new Set([
-            ...DEFAULT_VEHICLE_TYPES,
+            ...masterVehicleTypes.map((vt) => String(typeof vt === 'string' ? vt : vt?.name || '').trim()).filter(Boolean),
             ...typeRates.map((r) => String(r.vehicle_type || '').trim()).filter(Boolean),
             ...fleetOptions.map((v) => String(v.type || '').trim()).filter(Boolean),
             ...vehicles.map((v) => String(v.vehicle_type || '').trim()).filter(Boolean),

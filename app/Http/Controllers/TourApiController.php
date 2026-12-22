@@ -21,6 +21,8 @@ use App\Models\Quotation;
 use App\Models\QuotationVehicle;
 use App\Models\Receipt;
 use App\Models\SmsLog;
+use App\Models\Vehicle;
+use App\Models\VehicleType;
 use App\Services\EnquirySyncService;
 use App\Services\SmsService;
 use Carbon\Carbon;
@@ -299,7 +301,7 @@ class TourApiController extends Controller
             'vehicle_number' => 'required|string|unique:vehicles,vehicle_number|max:30',
             'model' => 'required|string|max:255',
             'brand' => 'nullable|string|max:255',
-            'type' => 'required|string|max:50',
+            'type' => 'required|string|max:100',
             'capacity' => 'nullable|integer',
             'status' => 'required|string|in:active,inactive,maintenance',
             'rc_expiry' => 'nullable|date',
@@ -322,7 +324,7 @@ class TourApiController extends Controller
             'vehicle_number' => 'required|string|max:30|unique:vehicles,vehicle_number,' . $vehicle->id,
             'model' => 'required|string|max:255',
             'brand' => 'nullable|string|max:255',
-            'type' => 'required|string|max:50',
+            'type' => 'required|string|max:100',
             'capacity' => 'nullable|integer',
             'status' => 'required|string|in:active,inactive,maintenance',
             'rc_expiry' => 'nullable|date',
@@ -1093,7 +1095,7 @@ class TourApiController extends Controller
 
         // If completed and no invoice details, create a placeholder invoice
         if ($validated['status'] == 'Completed') {
-            $validated['invoice_number'] = 'INV-' . time() . '-' . rand(10, 99);
+            $validated['invoice_number'] = 'INV-' . time() . '-' . random_int(1000, 9999);
             $validated['invoice_date'] = Carbon::today()->toDateString();
         }
 
@@ -1156,7 +1158,7 @@ class TourApiController extends Controller
 
         // If status changing to Completed and no invoice exists, generate one
         if ($validated['status'] == 'Completed' && empty($booking->invoice_number) && empty($validated['invoice_number'])) {
-            $validated['invoice_number'] = 'INV-' . time() . '-' . rand(10, 99);
+            $validated['invoice_number'] = 'INV-' . time() . '-' . random_int(1000, 9999);
             $validated['invoice_date'] = Carbon::today()->toDateString();
         }
 
@@ -1373,6 +1375,57 @@ class TourApiController extends Controller
     public function destroyDepartment(Department $department)
     {
         $department->delete();
+        return response()->json(null, 204);
+    }
+
+    // Vehicle Types CRUD
+    public function getVehicleTypes()
+    {
+        return response()->json(VehicleType::orderBy('name')->get());
+    }
+
+    public function storeVehicleType(Request $request)
+    {
+        $request->merge(['name' => trim((string) $request->input('name', ''))]);
+        $validated = $request->validate([
+            'name' => 'required|string|max:100|unique:vehicle_types,name',
+            'description' => 'nullable|string|max:255',
+            'default_capacity' => 'nullable|integer|min:1',
+        ]);
+
+        $vehicleType = VehicleType::create($validated);
+        return response()->json($vehicleType, 201);
+    }
+
+    public function updateVehicleType(Request $request, VehicleType $vehicleType)
+    {
+        $request->merge(['name' => trim((string) $request->input('name', ''))]);
+        $validated = $request->validate([
+            'name' => 'required|string|max:100|unique:vehicle_types,name,' . $vehicleType->id,
+            'description' => 'nullable|string|max:255',
+            'default_capacity' => 'nullable|integer|min:1',
+        ]);
+
+        $oldName = $vehicleType->name;
+        $newName = $validated['name'];
+
+        DB::transaction(function () use ($vehicleType, $validated, $oldName, $newName) {
+            $vehicleType->update($validated);
+
+            if ($oldName !== $newName) {
+                Vehicle::where('type', $oldName)->update(['type' => $newName]);
+                BookingTypeVehicleTypeRate::where('vehicle_type', $oldName)->update(['vehicle_type' => $newName]);
+                QuotationVehicle::where('vehicle_type', $oldName)->update(['vehicle_type' => $newName]);
+                BookingVehicle::where('vehicle_type', $oldName)->update(['vehicle_type' => $newName]);
+            }
+        });
+
+        return response()->json($vehicleType);
+    }
+
+    public function destroyVehicleType(VehicleType $vehicleType)
+    {
+        $vehicleType->delete();
         return response()->json(null, 204);
     }
 

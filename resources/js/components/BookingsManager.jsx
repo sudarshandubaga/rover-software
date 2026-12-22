@@ -32,6 +32,7 @@ export default function BookingsManager({ currentUser = null, prefillLead = null
     const [clients, setClients] = useState([]);
     const [drivers, setDrivers] = useState([]);
     const [vehicles, setVehicles] = useState([]);
+    const [vehicleTypes, setVehicleTypes] = useState([]);
     const [bookingTypes, setBookingTypes] = useState([]);
     const [firms, setFirms] = useState([]);
     const [primaryFirm, setPrimaryFirm] = useState(null);
@@ -122,6 +123,7 @@ export default function BookingsManager({ currentUser = null, prefillLead = null
         fetchClients();
         fetchDrivers();
         fetchVehicles();
+        fetchVehicleTypes();
         fetchBookingTypes();
         fetchFirms();
         fetchPrimaryFirm();
@@ -213,7 +215,7 @@ export default function BookingsManager({ currentUser = null, prefillLead = null
         if (!bookingModalOpen || bookingForm.id) return;
         if (bookingTypes.length > 0 && !bookingForm.booking_type_id) {
             const firstBt = bookingTypes[0];
-            const defaultVehicleType = firstBt.vehicle_type_rates?.[0]?.vehicle_type || 'SUV';
+            const defaultVehicleType = firstBt.vehicle_type_rates?.[0]?.vehicle_type || vehicleTypes[0]?.name || '';
             setBookingForm(prev => {
                 const defaultVehicles =
                     prev.vehicles && prev.vehicles.length > 0
@@ -288,6 +290,15 @@ export default function BookingsManager({ currentUser = null, prefillLead = null
     const fetchVehicles = async () => {
         const res = await axios.get('/api/vehicles');
         setVehicles(res.data);
+    };
+
+    const fetchVehicleTypes = async () => {
+        try {
+            const res = await axios.get('/api/vehicle-types');
+            setVehicleTypes(res.data || []);
+        } catch (err) {
+            console.error(err);
+        }
     };
 
     const fetchBookingTypes = async () => {
@@ -430,8 +441,9 @@ export default function BookingsManager({ currentUser = null, prefillLead = null
 
     const handleAddBookingVehicle = () => {
         const bt = bookingTypes.find((t) => String(t.id) === String(bookingForm.booking_type_id)) || null;
+        const defaultType = bt?.vehicle_type_rates?.[0]?.vehicle_type || vehicleTypes[0]?.name || '';
         const newRow = createVehicleRow({
-            vehicleType: 'SUV',
+            vehicleType: defaultType,
             bookingType: bt,
             fromDateTime: bookingForm.from_date_time,
             toDateTime: bookingForm.to_date_time,
@@ -598,7 +610,7 @@ export default function BookingsManager({ currentUser = null, prefillLead = null
             });
         } else {
             const defaultBt = bookingTypes[0];
-            const defaultVehicleType = defaultBt?.vehicle_type_rates?.[0]?.vehicle_type || 'SUV';
+            const defaultVehicleType = defaultBt?.vehicle_type_rates?.[0]?.vehicle_type || vehicleTypes[0]?.name || '';
             const defaultFrom = toLocalDateTimeInputValue(new Date());
             const defaultTo = toLocalDateTimeInputValue(new Date(Date.now() + 24 * 3600 * 1000));
             const defaultNights = calculateTripNights(defaultFrom, defaultTo);
@@ -1563,6 +1575,7 @@ export default function BookingsManager({ currentUser = null, prefillLead = null
                             <FleetVehiclesSelector
                                 vehicles={bookingForm.vehicles || []}
                                 fleetOptions={vehicles}
+                                vehicleTypes={vehicleTypes}
                                 drivers={drivers}
                                 bookingType={bookingTypes.find((t) => String(t.id) === String(bookingForm.booking_type_id)) || null}
                                 isBooking={true}
